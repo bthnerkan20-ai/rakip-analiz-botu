@@ -1,0 +1,335 @@
+import math
+import re
+from collections import Counter
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+TR_STOPWORDS = {
+    "ve", "veya", "ama", "fakat", "ancak", "ile", "için", "gibi", "kadar", "daha",
+    "çok", "en", "bir", "bu", "şu", "o", "da", "de", "ki", "mi", "mı", "mu", "mü",
+    "ben", "sen", "biz", "siz", "bana", "sana", "beni", "olarak", "her", "hiç",
+    "var", "yok", "olan", "oldu", "olmuş", "değil", "diye", "sonra", "önce",
+    "zaten", "bile", "hem", "ise", "ne", "ya", "tüm", "hep", "az", "tam", "gerçekten",
+    "ürün", "ürünü", "ürünün", "aldım", "geldi", "ettim", "olsun", "teşekkürler",
+    "merhaba", "acaba", "iyi", "günler", "kolay", "gelsin", "ederim", "lütfen",
+}
+
+
+def tr_lower(text: str) -> str:
+    return text.replace("I", "ı").replace("İ", "i").lower()
+
+
+def tokenize_tr(text: str) -> list[str]:
+    if not isinstance(text, str):
+        return []
+    words = re.findall(r"[a-zçğıöşü]+", tr_lower(text))
+    return [w for w in words if len(w) > 2 and w not in TR_STOPWORDS]
+
+
+def extract_ngrams(texts: list[str], n: int = 2, top_k: int = 10) -> pd.DataFrame:
+    """Metin listesinden en sık geçen n-gram (2'li veya 3'lü) kelime kalıplarını çıkarır."""
+    counter = Counter()
+    for raw in texts:
+        filtered = tokenize_tr(raw)
+        if len(filtered) >= n:
+            for i in range(len(filtered) - n + 1):
+                gram = " ".join(filtered[i : i + n])
+                counter[gram] += 1
+
+    if not counter:
+        return pd.DataFrame(columns=["Kalıp İfade", "Tekrar Sayısı"])
+
+    return pd.DataFrame(counter.most_common(top_k), columns=["Kalıp İfade", "Tekrar Sayısı"])
+
+
+def wilson_lower_bound(positive: int, total: int, z: float = 1.96) -> float:
+    """
+    %95 güven aralıklı Wilson Alt Sınır Skoru (0-100 arası).
+    Az yorumlu 5 yıldızlı ürünlerin çok yorumlu güçlü ürünleri geçmesini engeller.
+    """
+    if total <= 0:
+        return 0.0
+    p = positive / total
+    denom = 1 + (z * z) / total
+    center = p + (z * z) / (2 * total)
+    margin = z * math.sqrt((p * (1 - p) + (z * z) / (4 * total)) / total)
+    return round(max(0.0, (center - margin) / denom) * 100, 1)
+
+
+def analyze_price_anomaly(price_df: pd.DataFrame) -> dict:
+    """
+    Fiyat serisi üzerinde Z-skoru, Değişim Katsayısı (CV%) ve sahte indirim analizi yapar.
+    """
+    if price_df is None or price_df.empty:
+        return {
+            "count": 0,
+            "current": None,
+            "mean": None,
+            "std": 0.0,
+            "cv_pct": 0.0,
+            "min": None,
+            "max": None,
+            "z_score": 0.0,
+            "pct_vs_mean": 0.0,
+            "status": "Veri Yok",
+            "badge": "⚪ Veri Yok",
+            "detail": "Henüz fiyat geçmişi kaydedilmedi.",
+            "is_fake_discount": False,
+        }
+
+    prices = price_df["price"].astype(float).reset_index(drop=True)
+    n = len(prices)
+    current = float(prices.iloc[-1])
+    mean_val = float(prices.mean())
+    std_val = float(prices.std(ddof=1)) if n >= 2 else 0.0
+    cv_pct = (std_val / mean_val * 100) if mean_val > 0 else 0.0
+    min_val = float(prices.min())
+    max_val = float(prices.max())
+    pct_vs_mean = ((current - mean_val) / mean_val * 100) if mean_val > 0 else 0.0
+    z_score = ((current - mean_val) / std_val) if std_val > 0 else 0.0
+
+    if n < 3:
+        return {
+            "count": n,
+            "current": current,
+            "mean": mean_val,
+            "std": std_val,
+            "cv_pct": cv_pct,
+            "min": min_val,
+            "max": max_val,
+            "z_score": z_score,
+            "pct_vs_mean": pct_vs_mean,
+            "status": "Veri Birikiyor",
+            "badge": "⏳ Veri Birikiyor",
+            "detail": f"İstatistiksel anomali tespiti için en az 3 fiyat kaydı gerekir (mevcut: {n}).",
+            "is_fake_discount": False,
+        }
+
+    prev = float(prices.iloc[-2])
+    recent_peak = float(prices.tail(5).max())
+    is_fake_discount = False
+
+    if current < prev and recent_peak > mean_val * 1.04 and current >= mean_val * 0.97:
+        is_fake_discount = True
+        status = "Sahte İndirim Şüphesi"
+        badge = "⚠️ Sahte İndirim"
+        detail = (
+            f"Fiyat {prev:.2f} TL'den {current:.2f} TL'ye düşmüş görünse de geçmiş ortalamanın "
+            f"({mean_val:.2f} TL) belirgin altında değil (Z={z_score:+.2f}). Önce zam yapıp indirim gösterme ihtimali var."
+        )
+    elif z_score <= -1.5 or (current <= min_val and pct_vs_mean <= -8.0):
+        status = "Gerçek Fırsat"
+        badge = "🔥 Gerçek Fırsat"
+        detail = (
+            f"Güncel fiyat ortalamanın %{abs(pct_vs_mean):.1f} altında (Z={z_score:+.2f}). "
+            f"İstatistiksel olarak anlamlı bir düşüş."
+        )
+    elif z_score >= 1.5 or pct_vs_mean >= 10.0:
+        status = "Anormal Zam"
+        badge = "🚨 Anormal Zam"
+        detail = (
+            f"Güncel fiyat geçmiş ortalamanın %{pct_vs_mean:.1f} üzerinde (Z={z_score:+.2f}). "
+            f"Olağan dışı fiyat artışı."
+        )
+    else:
+        status = "Stabil"
+        badge = "✅ Stabil Fiyat"
+        detail = (
+            f"Fiyat geçmiş ortalama ({mean_val:.2f} TL) bandında normal seyrediyor "
+            f"(Z={z_score:+.2f} | Volatilite CV: %{cv_pct:.1f})."
+        )
+
+    return {
+        "count": n,
+        "current": current,
+        "mean": mean_val,
+        "std": std_val,
+        "cv_pct": cv_pct,
+        "min": min_val,
+        "max": max_val,
+        "z_score": z_score,
+        "pct_vs_mean": pct_vs_mean,
+        "status": status,
+        "badge": badge,
+        "detail": detail,
+        "is_fake_discount": is_fake_discount,
+    }
+
+
+def compute_bollinger_bands(price_df: pd.DataFrame, window: int = 7) -> pd.DataFrame:
+    """Fiyat serisi için hareketli ortalama ve ±2 sigma Bollinger bantları hesaplar."""
+    df = price_df.copy()
+    df["price"] = df["price"].astype(float)
+    df["scraped_at"] = pd.to_datetime(df["scraped_at"])
+    df = df.sort_values("scraped_at").reset_index(drop=True)
+
+    eff_window = min(window, max(2, len(df)))
+    df["ma"] = df["price"].rolling(window=eff_window, min_periods=1).mean()
+    df["std"] = df["price"].rolling(window=eff_window, min_periods=2).std().fillna(0.0)
+    df["upper"] = df["ma"] + 2 * df["std"]
+    df["lower"] = (df["ma"] - 2 * df["std"]).clip(lower=0)
+    return df
+
+
+def mann_whitney_rating_test(ratings_a: pd.Series, ratings_b: pd.Series) -> dict:
+    """İki ürünün yıldız puanı dağılımları arasında Mann-Whitney U testi uygular."""
+    a = ratings_a.dropna().astype(float).values
+    b = ratings_b.dropna().astype(float).values
+
+    if len(a) < 3 or len(b) < 3:
+        return {
+            "ok": False,
+            "message": f"Mann-Whitney U testi için her iki üründe en az 3 yorum gerekir (Mevcut: {len(a)} ve {len(b)}).",
+        }
+
+    try:
+        u_stat, p_val = stats.mannwhitneyu(a, b, alternative="two-sided")
+        # Etki büyüklüğü (rank-biserial correlation)
+        r_effect = 1 - (2 * u_stat) / (len(a) * len(b))
+        significant = p_val < 0.05
+        yorum = (
+            f"p = {p_val:.4f} (< 0.05): İki ürünün müşteri puanı dağılımı istatistiksel olarak **anlamlı derecede farklı**."
+            if significant
+            else f"p = {p_val:.4f} (≥ 0.05): İki ürün arasındaki puan farkı istatistiksel olarak **anlamlı değil** (örneklem tesadüfü olabilir)."
+        )
+        return {
+            "ok": True,
+            "u_stat": float(u_stat),
+            "p_value": float(p_val),
+            "effect_size": float(r_effect),
+            "significant": significant,
+            "message": yorum,
+        }
+    except Exception as e:
+        return {"ok": False, "message": f"Test hesaplanamadı: {e}"}
+
+
+def chi_square_complaint_test(rev_a: pd.DataFrame, rev_b: pd.DataFrame, name_a: str, name_b: str) -> dict:
+    """İki ürünün olumsuz yorum (1-3 ⭐) şikayet kategorileri dağılımına Ki-Kare testi uygular."""
+    neg_a = rev_a[rev_a["rating"] <= 3]["complaint_category"].value_counts() if not rev_a.empty else pd.Series(dtype=int)
+    neg_b = rev_b[rev_b["rating"] <= 3]["complaint_category"].value_counts() if not rev_b.empty else pd.Series(dtype=int)
+
+    table = pd.DataFrame({name_a: neg_a, name_b: neg_b}).fillna(0).astype(int)
+    table = table.loc[table.sum(axis=1) > 0]
+    table = table.loc[:, table.sum(axis=0) > 0]
+
+    if table.shape[0] < 2 or table.shape[1] < 2:
+        return {
+            "ok": False,
+            "table": table,
+            "message": "Ki-Kare testi için her iki üründe de en az 2 farklı şikayet kategorisi bulunmalıdır.",
+        }
+
+    try:
+        chi2, p_val, dof, expected = stats.chi2_contingency(table.values)
+        significant = p_val < 0.05
+        low_expected = bool((expected < 5).any())
+        yorum = (
+            f"χ² = {chi2:.2f}, sd = {dof}, p = {p_val:.4f} (< 0.05): Şikayet türleri ürünlere göre **istatistiksel olarak farklılaşıyor**."
+            if significant
+            else f"χ² = {chi2:.2f}, sd = {dof}, p = {p_val:.4f} (≥ 0.05): Şikayet kategorisi dağılımları arasında **istatistiksel olarak anlamlı bir fark yok**."
+        )
+        if low_expected:
+            yorum += " *(Not: Bazı hücrelerde beklenen frekans < 5 olduğu için yorum sayısı arttıkça test güçlenecektir.)*"
+        return {
+            "ok": True,
+            "chi2": float(chi2),
+            "p_value": float(p_val),
+            "dof": int(dof),
+            "significant": significant,
+            "table": table,
+            "message": yorum,
+        }
+    except Exception as e:
+        return {"ok": False, "table": table, "message": f"Ki-Kare testi hesaplanamadı: {e}"}
+
+
+def spearman_price_quality(summary_df: pd.DataFrame) -> dict:
+    """Ürünler genelinde Fiyat–Ortalama Puan ve Fiyat–Şikayet Oranı Spearman korelasyonunu hesaplar."""
+    valid = summary_df.dropna(subset=["Güncel Fiyat (TL)", "Ort. Puan"])
+    if len(valid) < 3:
+        return {
+            "ok": False,
+            "message": f"Fiyat-Kalite korelasyonu için fiyatı ve yorumu olan en az 3 ürün gerekir (Mevcut: {len(valid)}).",
+        }
+
+    if valid["Güncel Fiyat (TL)"].nunique() < 2 or valid["Ort. Puan"].nunique() < 2:
+        return {
+            "ok": False,
+            "message": "Korelasyon hesaplamak için ürünler arasında fiyat ve puan çeşitliliği gerekir.",
+        }
+
+    rho_puan, p_puan = stats.spearmanr(valid["Güncel Fiyat (TL)"], valid["Ort. Puan"])
+    rho_sikayet, p_sikayet = stats.spearmanr(valid["Güncel Fiyat (TL)"], valid["Şikayet (%)"])
+
+    if abs(rho_puan) < 0.3:
+        yon = "zayıf"
+    elif abs(rho_puan) < 0.6:
+        yon = "orta düzeyde"
+    else:
+        yon = "güçlü"
+
+    isaret = "pozitif (pahalı ürünler daha yüksek puanlı)" if rho_puan > 0 else "negatif (pahalı ürünler daha düşük puanlı)"
+    return {
+        "ok": True,
+        "n": len(valid),
+        "rho_puan": float(rho_puan),
+        "p_puan": float(p_puan),
+        "rho_sikayet": float(rho_sikayet),
+        "p_sikayet": float(p_sikayet),
+        "summary": f"Fiyat ile puan arasında **{yon} {isaret}** bir Spearman ilişkisi var (ρ = {rho_puan:+.2f}, p = {p_puan:.3f}).",
+    }
+
+
+def distinctive_words_log_odds(
+    texts_a: list[str],
+    texts_b: list[str],
+    name_a: str,
+    name_b: str,
+    top_k: int = 8,
+    alpha: float = 1.0,
+) -> pd.DataFrame:
+    """
+    Log-Odds Ratio (Laplace düzeltmeli) ile 1. ürüne ve 2. ürüne özgü ayırt edici kelimeleri bulur.
+    Pozitif skor -> 1. ürüne özgü, Negatif skor -> 2. ürüne özgü.
+    """
+    cnt_a = Counter()
+    cnt_b = Counter()
+    for t in texts_a:
+        cnt_a.update(tokenize_tr(t))
+    for t in texts_b:
+        cnt_b.update(tokenize_tr(t))
+
+    vocab = set(cnt_a.keys()) | set(cnt_b.keys())
+    if not vocab:
+        return pd.DataFrame(columns=["Kelime", "Log-Odds", "Özgü Olduğu Ürün", "Sayı A", "Sayı B"])
+
+    n_a = sum(cnt_a.values())
+    n_b = sum(cnt_b.values())
+    v_size = len(vocab)
+
+    rows = []
+    for w in vocab:
+        if cnt_a[w] + cnt_b[w] < 2:
+            continue
+        p_a = (cnt_a[w] + alpha) / (n_a + alpha * v_size)
+        p_b = (cnt_b[w] + alpha) / (n_b + alpha * v_size)
+        odds_a = p_a / max(1e-9, 1 - p_a)
+        odds_b = p_b / max(1e-9, 1 - p_b)
+        log_odds = math.log(odds_a / odds_b)
+        rows.append({
+            "Kelime": w,
+            "Log-Odds": round(log_odds, 3),
+            "Özgü Olduğu Ürün": name_a if log_odds > 0 else name_b,
+            "Sayı A": cnt_a[w],
+            "Sayı B": cnt_b[w],
+        })
+
+    if not rows:
+        return pd.DataFrame(columns=["Kelime", "Log-Odds", "Özgü Olduğu Ürün", "Sayı A", "Sayı B"])
+
+    df = pd.DataFrame(rows)
+    top_a = df[df["Log-Odds"] > 0].nlargest(top_k, "Log-Odds")
+    top_b = df[df["Log-Odds"] < 0].nsmallest(top_k, "Log-Odds")
+    return pd.concat([top_a, top_b], ignore_index=True).sort_values("Log-Odds")

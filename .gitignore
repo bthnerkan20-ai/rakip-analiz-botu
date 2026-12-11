@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Gizli Anahtarlar & Ortam Değişkenleri
+.env
+.env.local
+
+# Üretilen Raporlar & Geçici Dosyalar
+*.pdf
+*.csv
+*.log
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+*.bat
