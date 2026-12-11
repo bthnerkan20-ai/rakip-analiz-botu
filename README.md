@@ -1,5 +1,12 @@
 # 📊 E-Ticaret Rakip & Müşteri Yorumu İstihbarat Platformu
 
+![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-Dashboard-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)
+![SQL Server](https://img.shields.io/badge/SQL%20Server-Database-CC2927?style=for-the-badge&logo=microsoftsqlserver&logoColor=white)
+![Playwright](https://img.shields.io/badge/Playwright-Scraping-2EAD33?style=for-the-badge&logo=playwright&logoColor=white)
+![SciPy](https://img.shields.io/badge/SciPy-Statistics-8CAAE6?style=for-the-badge&logo=scipy&logoColor=white)
+![Gemini AI](https://img.shields.io/badge/Google%20Gemini-AI%20Reporting-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)
+
 Trendyol ve Hepsiburada üzerindeki ürünlerin **fiyat, stok, müşteri yorumları ve satıcı soru-cevap (S&C)** verilerini otomatik toplayan; **istatistiksel hipotez testleri, anomali tespiti, interaktif Plotly görselleştirmeleri ve Gemini AI strateji raporlaması** sunan uçtan uca bir veri bilimi ve rekabet analizi uygulamasıdır.
 
 ## 🚀 Öne Çıkan Özellikler
