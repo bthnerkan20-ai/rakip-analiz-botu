@@ -45,7 +45,7 @@ Trendyol ve Hepsiburada üzerindeki ürünlerin **fiyat, stok, müşteri yorumla
 
 ### 1. Repoyu klonlayın ve bağımlılıkları kurun
 ```bash
-git clone [https://github.com/KULLANICI_ADIN/rakip-analiz-botu.git](https://github.com/KULLANICI_ADIN/rakip-analiz-botu.git)
+git clone https://github.com/bthnerkan20-ai/rakip-analiz-botu.git
 cd rakip-analiz-botu
 pip install -r requirements.txt
 playwright install chromium
