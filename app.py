@@ -623,7 +623,7 @@ else:
                         )
                     )
                 fig_radar.update_layout(
-                    polar=dict(radialaxis=dict(visible=True, range=[0, 100])),
+                    polar=dict(bgcolor="rgba(0,0,0,0)", radialaxis=dict(gridcolor="rgba(255,255,255,0.15)", tickfont=dict(color="#CCCCCC"), visible=True, range=[0, 100])),
                     height=400,
                     margin=dict(t=30, b=30, l=30, r=30),
                 )
