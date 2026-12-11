@@ -17,7 +17,7 @@ Trendyol ve Hepsiburada üzerindeki ürünlerin **fiyat, stok, müşteri yorumla
 * **Anlık Telegram Bildirimleri:** Fiyat düşüşlerinde (sahte indirim / gerçek fırsat etiketiyle), rakip stoğu tükendiğinde veya tekrar stoğa girdiğinde anında bildirim gönderir.
 
 ### 2. İstatistiksel Analiz & Doğal Dil İşleme (NLP)
-* **Fiyat Anomalisi & Sahte İndirim Tespiti:** Z-skoru, Değişim Katsayısı ($CV\%$) ve hareketli ortalama ±2$\sigma$ Bollinger bantlarıyla gerçek indirimleri ve zam-sonrası-indirim taktiklerini ayrıştırır.
+* **Fiyat Anomalisi & Sahte İndirim Tespiti:** Z-skoru, Değişim Katsayısı ($CV\%$) ve hareketli ortalama ±2σ Bollinger bantlarıyla gerçek indirimleri ve zam-sonrası-indirim taktiklerini ayrıştırır.
 * **Wilson Alt Sınır Skoru (%95 Güven Aralığı):** Az yorumlu 5 yıldızlı ürünlerin çok yorumlu güçlü rakipleri yanıltıcı biçimde geçmesini engelleyen güvenilir sıralama skoru.
 * **İkili Hipotez Testleri:** Ürünler arası puan farkı için **Mann-Whitney U testi**, şikayet kategorisi dağılımları için **Ki-Kare ($\chi^2$) testi** ve kategori geneli fiyat–kalite ilişkisi için **Spearman korelasyonu**.
 * **Türkçe Metin Madenciliği:** Stopword temizliğiyle 2'li/3'lü **N-Gram** kalıp çıkarımı ve iki rakibin ayırt edici şikayet kelimelerini kıyaslayan **Log-Odds Ratio** analizi.
