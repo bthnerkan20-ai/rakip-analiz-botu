@@ -48,16 +48,20 @@ def fetch_product_price(url: str) -> dict | None:
     is_hb = "hepsiburada" in url.lower()
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
+        launch_kwargs = {
+            "headless": not is_hb,
+            "args": ["--disable-blink-features=AutomationControlled"] + (["--window-position=-2400,-2400"] if is_hb else []),
+        }
+        if is_hb:
+            launch_kwargs["channel"] = "chrome"
+        browser = p.chromium.launch(**launch_kwargs)
         context = browser.new_context(
             user_agent=HEADERS["User-Agent"],
             locale="tr-TR",
             viewport={"width": 1366, "height": 768},
         )
         page = context.new_page()
+        page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=35000)
             page.wait_for_timeout(3000 if is_hb else 2000)
@@ -315,11 +319,13 @@ def fetch_hepsiburada_reviews(url: str, max_reviews: int = 30) -> list[dict]:
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
-            headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
+            channel="chrome",
+            headless=False,
+            args=["--disable-blink-features=AutomationControlled", "--window-position=-2400,-2400"],
         )
-        context = browser.new_context(user_agent=HEADERS["User-Agent"], locale="tr-TR")
+        context = browser.new_context(user_agent=HEADERS["User-Agent"], locale="tr-TR", viewport={"width": 1366, "height": 768})
         page = context.new_page()
+        page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
         try:
             page.goto(reviews_url, wait_until="domcontentloaded", timeout=35000)
             page.wait_for_timeout(3500)
