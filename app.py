@@ -31,6 +31,162 @@ load_dotenv()
 
 st.set_page_config(page_title="Rakip & Yorum Analiz Paneli", page_icon="📊", layout="wide")
 
+# === MODERN SAAS TEMA & PLOTLY PALETI ===
+import plotly.io as pio
+pio.templates["saas_dark"] = go.layout.Template(
+    layout=go.Layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Inter, Segoe UI, sans-serif", color="#E2E8F0", size=12),
+        colorway=["#00E5FF", "#FF5252", "#FFB300", "#00E676", "#E040FB", "#38BDF8"],
+        xaxis=dict(gridcolor="rgba(255,255,255,0.07)", zerolinecolor="rgba(255,255,255,0.15)"),
+        yaxis=dict(gridcolor="rgba(255,255,255,0.07)", zerolinecolor="rgba(255,255,255,0.15)"),
+        hoverlabel=dict(bgcolor="#1E293B", bordercolor="#334155", font=dict(color="#F8FAFC")),
+        legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(color="#CBD5E1")),
+    )
+)
+pio.templates.default = "saas_dark"
+
+st.markdown("""
+<style>
+    .stApp { background-color: #0B0F17; }
+    section[data-testid="stSidebar"] {
+        background-color: #101622;
+        border-right: 1px solid rgba(255,255,255,0.07);
+    }
+    div[data-testid="stMetric"] {
+        background: linear-gradient(145deg, #131B2B, #0F1522);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 12px;
+        padding: 16px 18px;
+        box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+        transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+    div[data-testid="stMetric"]:hover {
+        border-color: rgba(0, 229, 255, 0.45);
+        transform: translateY(-2px);
+    }
+    div[data-testid="stMetricLabel"] { color: #94A3B8 !important; font-size: 0.85rem !important; }
+    div[data-testid="stMetricValue"] { color: #F8FAFC !important; font-weight: 700 !important; }
+    button[data-baseweb="tab"] {
+        background-color: transparent !important;
+        border-radius: 8px 8px 0 0;
+        padding: 8px 16px !important;
+        font-weight: 600 !important;
+    }
+    .stButton > button {
+        border-radius: 8px !important;
+        font-weight: 600 !important;
+        border: 1px solid rgba(255,255,255,0.12) !important;
+    }
+    hr { border-color: rgba(255,255,255,0.08) !important; }
+
+    [data-testid="stDeployButton"], .stDeployButton, #MainMenu, footer {
+        display: none !important;
+        visibility: hidden !important;
+    }
+    .block-container { padding-top: 2rem !important; }
+    .saas-hero {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 14px;
+        background: linear-gradient(135deg, #131B2E 0%, #0F1624 100%);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 14px;
+        padding: 20px 24px;
+        margin-bottom: 20px;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.28);
+    }
+    .saas-hero h1 {
+        margin: 0;
+        font-size: 1.55rem;
+        font-weight: 700;
+        color: #F8FAFC;
+        letter-spacing: -0.02em;
+    }
+    .saas-hero p {
+        margin: 4px 0 0 0;
+        font-size: 0.9rem;
+        color: #94A3B8;
+    }
+    .saas-badges {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+    }
+    .saas-pill {
+        background: rgba(255,255,255,0.05);
+        border: 1px solid rgba(255,255,255,0.1);
+        color: #CBD5E1;
+        padding: 6px 12px;
+        border-radius: 999px;
+        font-size: 0.8rem;
+        font-weight: 600;
+    }
+    .saas-pill-live {
+        background: rgba(0, 230, 118, 0.12);
+        border: 1px solid rgba(0, 230, 118, 0.35);
+        color: #00E676;
+    }
+    .sidebar-brand {
+        font-size: 1.15rem;
+        font-weight: 700;
+        color: #F8FAFC;
+        letter-spacing: -0.01em;
+        padding: 4px 0 10px 0;
+    }
+    .sidebar-brand span { color: #00E5FF; }
+
+    .exec-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+        margin: 8px 0 20px 0;
+    }
+    @media (max-width: 900px) {
+        .exec-grid { grid-template-columns: 1fr; }
+    }
+    .exec-card {
+        background: linear-gradient(145deg, #131B2B, #0F1522);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 12px;
+        padding: 16px 18px;
+        box-shadow: 0 4px 16px rgba(0,0,0,0.22);
+    }
+    .exec-card.opp { border-left: 4px solid #00E676; }
+    .exec-card.risk { border-left: 4px solid #FF5252; }
+    .exec-card.pos { border-left: 4px solid #00E5FF; }
+    .exec-tag {
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #94A3B8;
+        margin-bottom: 6px;
+    }
+    .exec-title {
+        font-size: 1.02rem;
+        font-weight: 700;
+        color: #F8FAFC;
+        margin-bottom: 4px;
+    }
+    .exec-desc {
+        font-size: 0.84rem;
+        color: #CBD5E1;
+        line-height: 1.45;
+    }
+
+    .stAppDeployButton, [data-testid="stAppDeployButton"], [data-testid="stToolbarActions"] {
+        display: none !important;
+        visibility: hidden !important;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+
 CONN_STR = (
     "DRIVER={ODBC Driver 17 for SQL Server};"
     "SERVER=localhost;"
@@ -74,6 +230,15 @@ def update_product(product_id: int, platform: str, name: str, seller: str, url: 
             SET platform = ?, product_name = ?, seller_name = ?, product_url = ?, is_my_product = ?
             WHERE product_id = ?
         """, (platform, name, seller, url, 1 if is_mine else 0, product_id))
+        conn.commit()
+
+
+def set_my_product(product_id):
+    with pyodbc.connect(CONN_STR) as conn:
+        cur = conn.cursor()
+        cur.execute("UPDATE Products SET is_my_product = 0")
+        if product_id is not None:
+            cur.execute("UPDATE Products SET is_my_product = 1 WHERE product_id = ?", (int(product_id),))
         conn.commit()
 
 
@@ -234,11 +399,14 @@ def create_pdf_report(meta: dict, ai_text: str, rev_a: pd.DataFrame, rev_b: pd.D
     pdf.set_xy(12, 7)
     pdf.set_text_color(255, 255, 255)
     pdf.set_font(font_name, "B", 15)
-    pdf.cell(0, 8, "E-Ticaret Rakip & Yorum Analiz Raporu", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    _firma_raw = str(meta.get("firma_adi", "")).strip()
+    _pdf_title = f"{clean_for_pdf(_firma_raw)} | Rakip & Yorum Analiz Raporu" if _firma_raw else "E-Ticaret Rakip & Yorum Analiz Raporu"
+    _pdf_sub = f"Hazirlayan: {clean_for_pdf(_firma_raw)}  |  Tarih: {meta['tarih']}" if _firma_raw else f"Olusturulma Tarihi: {meta['tarih']}"
+    pdf.cell(0, 8, _pdf_title, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.set_x(12)
     pdf.set_font(font_name, "", 9)
     pdf.set_text_color(203, 213, 225)
-    pdf.cell(0, 6, f"Olusturulma Tarihi: {meta['tarih']}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(0, 6, _pdf_sub, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
     pdf.ln(10)
 
@@ -390,23 +558,22 @@ init_db()
 env_gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
 
 with st.sidebar:
-    st.header("🤖 Yapay Zeka Ayarı")
-    if env_gemini_key:
-        st.success("✅ Gemini API anahtarı `.env` dosyasından otomatik yüklendi.")
-        override_key = st.text_input(
-            "Farklı Anahtar Kullan (Opsiyonel)",
-            type="password",
-            placeholder="Boş bırakırsan .env kullanılır",
-        )
-        gemini_api_key = override_key.strip() or env_gemini_key
-    else:
-        gemini_api_key = st.text_input(
-            "Gemini API Anahtarı",
-            type="password",
-            placeholder="AIzaSy...",
-            help=".env dosyasına GEMINI_API_KEY eklersen otomatik yüklenir.",
-        )
-
+    st.markdown('<div class="sidebar-brand">Rakip<span>IQ</span> Analiz</div>', unsafe_allow_html=True)
+    with st.expander("\u2699\ufe0f Sistem & AI Ayarlar\u0131", expanded=False):
+        if env_gemini_key:
+            st.caption("\U0001f7e2 Yapay Zeka Ba\u011flant\u0131s\u0131 Aktif")
+            override_key = st.text_input(
+                "\u00d6zel API Anahtar\u0131 (Opsiyonel)",
+                type="password",
+                placeholder="Varsay\u0131lan anahtar kullan\u0131l\u0131yor",
+            )
+            gemini_api_key = override_key.strip() or env_gemini_key
+        else:
+            gemini_api_key = st.text_input(
+                "Gemini API Anahtar\u0131",
+                type="password",
+                placeholder="AIzaSy...",
+            )
     st.divider()
     st.header("➕ Yeni Ürün Ekle")
     with st.form("add_product_form", clear_on_submit=True):
@@ -438,7 +605,6 @@ with st.sidebar:
 
 
 # --- ANA EKRAN ---
-st.title("📊 E-Ticaret Rakip & Yorum Analiz Paneli")
 
 products_df = query_df(
     "SELECT product_id, platform, product_name, seller_name, product_url, is_my_product FROM Products"
@@ -446,6 +612,25 @@ products_df = query_df(
 reviews_df = query_df("SELECT * FROM Reviews")
 questions_df = query_df("SELECT * FROM Questions")
 all_prices_df = query_df("SELECT product_id, price, in_stock, scraped_at FROM PriceHistory ORDER BY scraped_at ASC")
+_plat_cnt = products_df["platform"].nunique() if not products_df.empty else 0
+_last_ts = pd.to_datetime(all_prices_df["scraped_at"]).max().strftime("%d.%m.%Y %H:%M") if not all_prices_df.empty else "Hen\u00fcz yok"
+st.markdown(
+    f"""
+    <div class="saas-hero">
+        <div>
+            <h1>Rakip &amp; Yorum Analiz Paneli</h1>
+            <p>Trendyol &amp; Hepsiburada Ger\u00e7ek Zamanl\u0131 Fiyat, Stok ve M\u00fc\u015fteri \u0130stihbarat\u0131</p>
+        </div>
+        <div class="saas-badges">
+            <span class="saas-pill saas-pill-live">&#9679; Canl\u0131 \u0130zleme</span>
+            <span class="saas-pill">{len(products_df)} \u00dcr\u00fcn &bull; {_plat_cnt} Platform</span>
+            <span class="saas-pill">Son Tarama: {_last_ts}</span>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Takip Edilen Ürün", len(products_df))
@@ -460,6 +645,64 @@ if products_df.empty:
     st.info("Henüz ürün yok. Sol menüden ilk ürün linkini ekleyebilirsin.")
 else:
     summary_df = build_summary_table(products_df, all_prices_df, reviews_df, questions_df)
+
+    # === YONETICI OZETI BANDI ===
+    _fiyat_s = summary_df.dropna(subset=["G\u00fcncel Fiyat (TL)"])
+    _stok_disi = summary_df[summary_df["Stok"].astype(str).str.contains("T\u00fckendi|Yok|D\u0131\u015f\u0131", case=False, na=False)]
+    if not _stok_disi.empty:
+        _firsat_baslik = f"{len(_stok_disi)} Rakipte Stok Sorunu"
+        _firsat_metin = f"{short_label(str(_stok_disi.iloc[0]['\u00dcr\u00fcn Ad\u0131']), 26)} stok d\u0131\u015f\u0131. Fiyat veya reklam avantaj\u0131 i\u00e7in f\u0131rsat penceresi a\u00e7\u0131k."
+    elif not _fiyat_s.empty:
+        _en_pahali = _fiyat_s.loc[_fiyat_s["G\u00fcncel Fiyat (TL)"].idxmax()]
+        _en_ucuz_p = _fiyat_s.loc[_fiyat_s["G\u00fcncel Fiyat (TL)"].idxmin()]
+        _fark_tl = float(_en_pahali["G\u00fcncel Fiyat (TL)"]) - float(_en_ucuz_p["G\u00fcncel Fiyat (TL)"])
+        _firsat_baslik = "T\u00fcm Rakipler Stokta"
+        _firsat_metin = f"Pazarda en ucuz ve en pahal\u0131 \u00fcr\u00fcn aras\u0131nda {_fark_tl:.0f} TL makas var (En uygun: {short_label(str(_en_ucuz_p['\u00dcr\u00fcn Ad\u0131']), 20)})."
+    else:
+        _firsat_baslik = "Veri Bekleniyor"
+        _firsat_metin = "F\u0131rsat analizi i\u00e7in ilk fiyat taramas\u0131n\u0131 ba\u015flatabilirsin."
+    _neg_ozet = reviews_df[reviews_df["rating"] <= 3] if not reviews_df.empty else pd.DataFrame()
+    if not _neg_ozet.empty and "complaint_category" in _neg_ozet.columns:
+        _top_kat = _neg_ozet["complaint_category"].value_counts()
+        _risk_kat = str(_top_kat.index[0])
+        _risk_adet = int(_top_kat.iloc[0])
+        _risk_oran = (_risk_adet / len(_neg_ozet)) * 100
+        _risk_baslik = f"\u00d6ne \u00c7\u0131kan Risk: {_risk_kat}"
+        _risk_metin = f"Olumsuz yorumlar\u0131n %{_risk_oran:.0f}'i ({_risk_adet} adet) bu ba\u015fl\u0131kta toplan\u0131yor. \u00dcr\u00fcn ve paketleme taraf\u0131nda \u00f6ncelik verilmeli."
+    else:
+        _risk_baslik = "D\u00fc\u015f\u00fck \u015eikayet Riski"
+        _risk_metin = "Takip edilen \u00fcr\u00fcnlerde \u015fu an kritik seviyede olumsuz yorum k\u00fcmesi tespit edilmedi."
+    if not _fiyat_s.empty:
+        _ort_fiyat = float(_fiyat_s["G\u00fcncel Fiyat (TL)"].mean())
+        _med_fiyat = float(_fiyat_s["G\u00fcncel Fiyat (TL)"].median())
+        _my_rows = products_df[products_df["is_my_product"] == 1] if "is_my_product" in products_df.columns else pd.DataFrame()
+        if not _my_rows.empty:
+            _my_name = str(_my_rows.iloc[0]["product_name"])
+            _my_sum = _fiyat_s[_fiyat_s["\u00dcr\u00fcn Ad\u0131"] == _my_name]
+            if not _my_sum.empty:
+                _my_p = float(_my_sum.iloc[0]["G\u00fcncel Fiyat (TL)"])
+                _pct = ((_my_p - _ort_fiyat) / _ort_fiyat) * 100 if _ort_fiyat > 0 else 0.0
+                _konum_baslik = f"Pazar Ortalamas\u0131na G\u00f6re %{_pct:+.1f}"
+                _konum_metin = f"\u00dcr\u00fcn\u00fcn {_my_p:.2f} TL | Pazar Ort.: {_ort_fiyat:.2f} TL (Medyan: {_med_fiyat:.2f} TL)."
+            else:
+                _konum_baslik = f"Pazar Ortalamas\u0131: {_ort_fiyat:.2f} TL"
+                _konum_metin = f"Medyan fiyat {_med_fiyat:.2f} TL ({len(_fiyat_s)} aktif \u00fcr\u00fcn baz al\u0131nd\u0131)."
+        else:
+            _konum_baslik = f"Pazar Ortalamas\u0131: {_ort_fiyat:.2f} TL"
+            _konum_metin = f"Medyan fiyat {_med_fiyat:.2f} TL ({len(_fiyat_s)} aktif \u00fcr\u00fcn baz al\u0131nd\u0131)."
+    else:
+        _konum_baslik = "Pazar Fiyat\u0131 Hesaplanmad\u0131"
+        _konum_metin = "Fiyat konumunu g\u00f6rmek i\u00e7in \u00fcr\u00fcn taramas\u0131 yapmal\u0131s\u0131n."
+    st.markdown(
+        f"""
+        <div class="exec-grid">
+            <div class="exec-card opp"><div class="exec-tag">F\u0131rsat &amp; Stok</div><div class="exec-title">{_firsat_baslik}</div><div class="exec-desc">{_firsat_metin}</div></div>
+            <div class="exec-card risk"><div class="exec-tag">\u015eikayet Riski</div><div class="exec-title">{_risk_baslik}</div><div class="exec-desc">{_risk_metin}</div></div>
+            <div class="exec-card pos"><div class="exec-tag">Pazar Konumu</div><div class="exec-title">{_konum_baslik}</div><div class="exec-desc">{_konum_metin}</div></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     tab_lead, tab_lab, tab_single, tab_comp, tab_manage = st.tabs([
         "🏆 Liderlik Tablosu",
@@ -484,7 +727,7 @@ else:
             l1.metric("💰 En Uygun Fiyat", f"{en_ucuz['Güncel Fiyat (TL)']:.2f} TL", delta=short_label(en_ucuz["Ürün Adı"], 22), delta_color="off")
         if not wilsonli.empty:
             en_guvenilir = wilsonli.loc[wilsonli["Wilson Skoru (%)"].idxmax()]
-            l2.metric("🏅 Wilson Lideri", f"%{en_guvenilir['Wilson Skoru (%)']:.1f}", delta=short_label(en_guvenilir["Ürün Adı"], 22), delta_color="off")
+            l2.metric("🏅 Wilson Lideri", f"%{en_guvenilir['Wilson Skoru (%)']:.1f}", delta=short_label(en_guvenilir["Ürün Adı"], 22), delta_color="off", help="Yorum say\u0131s\u0131n\u0131 da hesaba katan g\u00fcvenilirlik puan\u0131d\u0131r. Az yorumlu 5 y\u0131ld\u0131zl\u0131 \u00fcr\u00fcnlerin yan\u0131ltmas\u0131n\u0131 \u00f6nler.")
         if not puanli.empty:
             en_yuksek = puanli.loc[puanli["Ort. Puan"].idxmax()]
             l3.metric("🌟 En Yüksek Puan", f"{en_yuksek['Ort. Puan']:.2f} / 5", delta=short_label(en_yuksek["Ürün Adı"], 22), delta_color="off")
@@ -517,13 +760,124 @@ else:
 
         st.dataframe(lead_view, width="stretch", hide_index=True)
 
+        from io import BytesIO
+        _xlsx_buf = BytesIO()
+        with pd.ExcelWriter(_xlsx_buf, engine="openpyxl") as _writer:
+            lead_view.to_excel(_writer, index=False, sheet_name="Liderlik_Tablosu")
+            if not reviews_df.empty:
+                _neg_exp = reviews_df[reviews_df["rating"] <= 3].merge(
+                    products_df[["product_id", "platform", "product_name"]], on="product_id", how="left"
+                )
+                _exp_cols = [c for c in ["platform", "product_name", "rating", "complaint_category", "review_text", "review_date"] if c in _neg_exp.columns]
+                if not _neg_exp.empty and _exp_cols:
+                    _neg_exp[_exp_cols].to_excel(_writer, index=False, sheet_name="Sikayetler")
+        _xlsx_bytes = _xlsx_buf.getvalue()
         csv_bytes = lead_view.to_csv(index=False).encode("utf-8-sig")
-        st.download_button(
-            "📥 Liderlik Tablosunu Excel/CSV Olarak İndir",
-            data=csv_bytes,
-            file_name=f"Pazar_Liderlik_Tablosu_{datetime.now().strftime('%Y%m%d')}.csv",
-            mime="text/csv",
-        )
+
+        dl_c1, dl_c2 = st.columns(2)
+        with dl_c1:
+            st.download_button(
+                "\U0001f4ca Excel Raporu \u0130ndir (.xlsx)",
+                data=_xlsx_bytes,
+                file_name=f"Pazar_Analiz_Raporu_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                width="stretch",
+            )
+        with dl_c2:
+            st.download_button(
+                "\U0001f4e5 Liderlik Tablosu \u0130ndir (.csv)",
+                data=csv_bytes,
+                file_name=f"Pazar_Liderlik_Tablosu_{datetime.now().strftime('%Y%m%d')}.csv",
+                mime="text/csv",
+                width="stretch",
+            )
+
+
+        st.divider()
+        # === BENIM URUNUM & CANLI FIYAT SIMULATORU (WHAT-IF) ===
+        st.markdown("### \U0001f39b\ufe0f Benim \u00dcr\u00fcn\u00fcm & Canl\u0131 Fiyat Sim\u00fclat\u00f6r\u00fc (What-If)")
+        st.caption("Kendi \u00fcr\u00fcn\u00fcn\u00fc se\u00e7 ve fiyat de\u011fi\u015fikli\u011finin pazar s\u0131ralamas\u0131na etkisini anl\u0131k test et.")
+
+        _my_opts = ["Se\u00e7ilmedi (Sadece Pazar Takibi)"] + products_df["product_name"].tolist()
+        _curr_my = products_df[products_df["is_my_product"] == 1]
+        _curr_idx = _my_opts.index(_curr_my.iloc[0]["product_name"]) if not _curr_my.empty and _curr_my.iloc[0]["product_name"] in _my_opts else 0
+
+        my_col1, my_col2 = st.columns([3, 1])
+        with my_col1:
+            _secilen_benim = st.selectbox("\u2b50 Benim \u00dcr\u00fcn\u00fcm", _my_opts, index=_curr_idx, key="benim_urun_sec")
+        with my_col2:
+            st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+            if st.button("\U0001f4be Benim \u00dcr\u00fcn\u00fcm Olarak Kaydet", use_container_width=True, key="btn_save_my_prod"):
+                if _secilen_benim == _my_opts[0]:
+                    set_my_product(None)
+                else:
+                    _sel_pid = int(products_df[products_df["product_name"] == _secilen_benim]["product_id"].iloc[0])
+                    set_my_product(_sel_pid)
+                st.toast("Benim \u00dcr\u00fcn\u00fcm g\u00fcncellendi!", icon="\u2b50")
+                st.rerun()
+
+        if not fiyatli.empty and len(fiyatli) >= 2:
+            _sim_names = fiyatli["\u00dcr\u00fcn Ad\u0131"].tolist()
+            _sim_def = _sim_names.index(_curr_my.iloc[0]["product_name"]) if not _curr_my.empty and _curr_my.iloc[0]["product_name"] in _sim_names else 0
+            _sim_prod = st.selectbox("Sim\u00fcle Edilecek \u00dcr\u00fcn", _sim_names, index=_sim_def, key="sim_target_prod")
+            _curr_p = float(fiyatli[fiyatli["\u00dcr\u00fcn Ad\u0131"] == _sim_prod]["G\u00fcncel Fiyat (TL)"].iloc[0])
+            _min_p = max(10.0, round(float(fiyatli["G\u00fcncel Fiyat (TL)"].min()) * 0.5, 0))
+            _max_p = round(float(fiyatli["G\u00fcncel Fiyat (TL)"].max()) * 1.35, 0)
+            if _max_p <= _min_p:
+                _max_p = _min_p + 100.0
+
+            _sim_price = st.slider(
+                "Hedef Fiyat Senaryosu (TL)",
+                min_value=float(_min_p),
+                max_value=float(_max_p),
+                value=float(_curr_p),
+                step=5.0,
+                key="sim_price_slider",
+            )
+
+            _sim_df = fiyatli[["\u00dcr\u00fcn Ad\u0131", "G\u00fcncel Fiyat (TL)"]].copy()
+            _sim_df["Grup"] = "Rakip"
+            _sim_df.loc[_sim_df["\u00dcr\u00fcn Ad\u0131"] == _sim_prod, "Grup"] = "Sim\u00fclasyon (Sen)"
+            _orig_rank = int((_sim_df["G\u00fcncel Fiyat (TL)"] < _curr_p).sum()) + 1
+            _sim_df.loc[_sim_df["\u00dcr\u00fcn Ad\u0131"] == _sim_prod, "G\u00fcncel Fiyat (TL)"] = _sim_price
+            _sim_df = _sim_df.sort_values("G\u00fcncel Fiyat (TL)", ascending=True).reset_index(drop=True)
+            _new_rank = int(_sim_df.index[_sim_df["\u00dcr\u00fcn Ad\u0131"] == _sim_prod][0]) + 1
+            _rank_diff = _orig_rank - _new_rank
+
+            _rakipler = _sim_df[_sim_df["\u00dcr\u00fcn Ad\u0131"] != _sim_prod].copy()
+            _rakip_ort = float(_rakipler["G\u00fcncel Fiyat (TL)"].mean())
+            _ort_fark_pct = ((_sim_price - _rakip_ort) / _rakip_ort) * 100 if _rakip_ort > 0 else 0.0
+            _rakipler["abs_diff"] = (_rakipler["G\u00fcncel Fiyat (TL)"] - _sim_price).abs()
+            _en_yakin = _rakipler.loc[_rakipler["abs_diff"].idxmin()]
+            _yakin_fark = _sim_price - float(_en_yakin["G\u00fcncel Fiyat (TL)"])
+
+            if _ort_fark_pct <= -15:
+                _konum = "Agresif / F\u0131rsat"
+            elif _ort_fark_pct <= 10:
+                _konum = "Rekabet\u00e7i Bant"
+            else:
+                _konum = "Premium Konum"
+
+            s1, s2, s3, s4 = st.columns(4)
+            s1.metric("Yeni Fiyat S\u0131ras\u0131", f"{_new_rank}. / {len(_sim_df)}", delta=f"{_rank_diff:+d} s\u0131ra" if _rank_diff != 0 else "De\u011fi\u015fmedi")
+            s2.metric("Rakip Ortalamas\u0131na Fark", f"%{_ort_fark_pct:+.1f}", delta=f"Ort: {_rakip_ort:.0f} TL", delta_color="off")
+            s3.metric("En Yak\u0131n Rakip Fark\u0131", f"{_yakin_fark:+.0f} TL", delta=short_label(str(_en_yakin["\u00dcr\u00fcn Ad\u0131"]), 20), delta_color="off")
+            s4.metric("Fiyat Konumland\u0131rmas\u0131", _konum, delta=f"{_sim_price - _curr_p:+.0f} TL de\u011fi\u015fim", delta_color="off")
+
+            _sim_df["K\u0131sa Ad"] = _sim_df["\u00dcr\u00fcn Ad\u0131"].apply(lambda x: short_label(str(x), 24))
+            fig_sim = px.bar(
+                _sim_df,
+                x="G\u00fcncel Fiyat (TL)",
+                y="K\u0131sa Ad",
+                color="Grup",
+                orientation="h",
+                text=_sim_df["G\u00fcncel Fiyat (TL)"].apply(lambda v: f"{v:.0f} TL"),
+                color_discrete_map={"Sim\u00fclasyon (Sen)": "#00E5FF", "Rakip": "#334155"},
+            )
+            fig_sim.add_vline(x=_rakip_ort, line_dash="dash", line_color="#FFB300", annotation_text=f"Rakip Ort: {_rakip_ort:.0f} TL", annotation_position="top right")
+            fig_sim.update_traces(textangle=0, textposition="outside", cliponaxis=False)
+            fig_sim.update_layout(height=320, margin=dict(t=25, b=10, l=10, r=65), yaxis=dict(categoryorder="total ascending", automargin=True), xaxis_title="Fiyat (TL)", yaxis_title="")
+            st.plotly_chart(fig_sim, width="stretch", theme=None)
 
     # ==================== SEKME 2: İSTATİSTİK LABORATUVARI & PLOTLY HARİTALAR ====================
     with tab_lab:
@@ -564,7 +918,7 @@ else:
             fig_map.add_vline(x=mean_x, line_dash="dash", line_color="gray", annotation_text=f"Ort. Fiyat: {mean_x:.1f} TL")
             fig_map.add_hline(y=mean_y, line_dash="dash", line_color="gray", annotation_text=f"Ort: {mean_y:.2f}")
             fig_map.update_layout(height=450, margin=dict(t=30, b=20, l=20, r=20))
-            st.plotly_chart(fig_map, width="stretch")
+            st.plotly_chart(fig_map, width="stretch", theme=None)
 
             corr_res = spearman_price_quality(summary_df)
             if corr_res["ok"]:
@@ -614,11 +968,21 @@ else:
                     stok_skor = float(row["Stok Sürekliliği (%)"])
 
                     vals = [fiyat_skor, puan_skor, dusuk_sikayet, kargo_skor, stok_skor]
+                    _palette = [
+                        ("#00E5FF", "rgba(0, 229, 255, 0.12)"),
+                        ("#FFB300", "rgba(255, 179, 0, 0.12)"),
+                        ("#00E676", "rgba(0, 230, 118, 0.12)"),
+                        ("#E040FB", "rgba(224, 64, 251, 0.12)"),
+                    ]
+                    _line_c, _fill_c = _palette[len(fig_radar.data) % len(_palette)]
                     fig_radar.add_trace(
                         go.Scatterpolar(
                             r=vals + [vals[0]],
                             theta=eksenler + [eksenler[0]],
                             fill="toself",
+                            fillcolor=_fill_c,
+                            line=dict(color=_line_c, width=2.5),
+                            marker=dict(size=6, color=_line_c),
                             name=short_label(row["Ürün Adı"], 22),
                         )
                     )
@@ -627,7 +991,7 @@ else:
                     height=400,
                     margin=dict(t=30, b=30, l=30, r=30),
                 )
-                st.plotly_chart(fig_radar, width="stretch")
+                st.plotly_chart(fig_radar, width="stretch", theme=None)
             else:
                 st.info("Radar grafiği için en az 1 ürün seç.")
 
@@ -641,12 +1005,12 @@ else:
                 fig_heat = px.imshow(
                     heat_ct,
                     text_auto=True,
-                    color_continuous_scale="Reds",
+                    color_continuous_scale=[[0.0, "#161B22"], [0.35, "#991B1B"], [1.0, "#FF5252"]],
                     aspect="auto",
                     labels=dict(x="Şikayet Kategorisi", y="Ürün", color="Adet"),
                 )
-                fig_heat.update_layout(height=400, margin=dict(t=30, b=30, l=20, r=20))
-                st.plotly_chart(fig_heat, width="stretch")
+                fig_heat.update_layout(height=400, margin=dict(t=30, b=30, l=20, r=20), coloraxis_colorbar=dict(dtick=1))
+                st.plotly_chart(fig_heat, width="stretch", theme=None)
             else:
                 st.success("Takip edilen ürünlerde olumsuz (1-3 ⭐) şikayet kaydı yok.")
 
@@ -669,7 +1033,7 @@ else:
                     title="Fiyat Dağılımı ve Aykırı Değerler",
                 )
                 fig_box.update_layout(showlegend=False, height=380)
-                st.plotly_chart(fig_box, width="stretch")
+                st.plotly_chart(fig_box, width="stretch", theme=None)
             else:
                 st.info("Fiyat geçmişi henüz yok.")
 
@@ -689,7 +1053,7 @@ else:
                 )
                 fig_violin.update_yaxes(range=[0.5, 5.5], dtick=1)
                 fig_violin.update_layout(showlegend=False, height=380)
-                st.plotly_chart(fig_violin, width="stretch")
+                st.plotly_chart(fig_violin, width="stretch", theme=None)
             else:
                 st.info("Yorum verisi henüz yok.")
 
@@ -770,7 +1134,7 @@ else:
                 )
                 fig_lo.add_vline(x=0, line_color="white", line_width=1)
                 fig_lo.update_layout(height=420)
-                st.plotly_chart(fig_lo, width="stretch")
+                st.plotly_chart(fig_lo, width="stretch", theme=None)
             else:
                 st.info("Log-Odds analizi için iki üründe de yeterli tekrarlanan kelime bulunamadı.")
 
@@ -795,8 +1159,8 @@ else:
         s1.metric("Güncel Fiyat", f"{anomali['current']:.2f} TL" if anomali["current"] else "Yok")
         s2.metric("Stok Durumu", stok_str)
         s3.metric("Fiyat Durumu", anomali["badge"])
-        s4.metric("Volatilite (CV%)", f"%{anomali['cv_pct']:.1f}" if anomali["count"] >= 2 else "-")
-        s5.metric("Z-Skoru", f"{anomali['z_score']:+.2f}" if anomali["count"] >= 3 else "-", delta=f"Ort: {anomali['mean']:.2f} TL" if anomali["mean"] else None, delta_color="off")
+        s4.metric("Volatilite (CV%)", f"%{anomali['cv_pct']:.1f}" if anomali["count"] >= 2 else "-", help="Fiyat\u0131n ge\u00e7mi\u015fe g\u00f6re ne kadar s\u0131k dalgaland\u0131\u011f\u0131n\u0131 g\u00f6sterir. D\u00fc\u015f\u00fck oran daha stabil fiyat demektir.")
+        s5.metric("Z-Skoru", f"{anomali['z_score']:+.2f}" if anomali["count"] >= 3 else "-", delta=f"Ort: {anomali['mean']:.2f} TL" if anomali["mean"] else None, delta_color="off", help="G\u00fcncel fiyat\u0131n ge\u00e7mi\u015f ortalamadan ka\u00e7 standart sapma uzakla\u015ft\u0131\u011f\u0131n\u0131 g\u00f6sterir (\u00b12 d\u0131\u015f\u0131 anomali say\u0131l\u0131r).")
 
         if anomali["is_fake_discount"]:
             st.warning(f"**Sahte İndirim Uyarısı:** {anomali['detail']}")
@@ -827,7 +1191,7 @@ else:
                     line=dict(color="#2563EB", width=2.5), name="Güncel Fiyat",
                 ))
                 fig_bb.update_layout(height=360, yaxis_title="Fiyat (TL)", margin=dict(t=20, b=20, l=20, r=20))
-                st.plotly_chart(fig_bb, width="stretch")
+                st.plotly_chart(fig_bb, width="stretch", theme=None)
             else:
                 st.info("Bu ürün için henüz fiyat verisi yok.")
 
@@ -837,8 +1201,9 @@ else:
                 kat_df = neg_reviews["complaint_category"].value_counts().reset_index()
                 kat_df.columns = ["Kategori", "Adet"]
                 fig_kat = px.bar(kat_df, x="Kategori", y="Adet", color="Kategori", text="Adet")
-                fig_kat.update_layout(showlegend=False, height=360, margin=dict(t=20, b=20, l=20, r=20))
-                st.plotly_chart(fig_kat, width="stretch")
+                fig_kat.update_traces(textposition="outside", cliponaxis=False)
+                fig_kat.update_layout(showlegend=False, height=360, margin=dict(t=30, b=20, l=20, r=20), yaxis=dict(dtick=1))
+                st.plotly_chart(fig_kat, width="stretch", theme=None)
             else:
                 st.success("Bu üründe 1-3 yıldızlı olumsuz şikayet bulunmadı.")
 
@@ -867,8 +1232,9 @@ else:
                     orientation="h",
                     text="Tekrar Sayısı",
                 )
-                fig_ng.update_layout(height=340, margin=dict(t=10, b=10, l=10, r=10))
-                st.plotly_chart(fig_ng, width="stretch")
+                fig_ng.update_traces(textangle=0, textposition="outside", marker_color="#00E5FF", cliponaxis=False)
+                fig_ng.update_layout(height=340, margin=dict(t=10, b=10, l=10, r=30), xaxis=dict(dtick=1))
+                st.plotly_chart(fig_ng, width="stretch", theme=None)
             else:
                 st.info("Bu filtrede analiz edilecek yeterli yorum kalıbı bulunamadı.")
         else:
@@ -890,7 +1256,7 @@ else:
                         text="Tekrar Sayısı",
                     )
                     fig_qng.update_layout(height=300, margin=dict(t=10, b=10, l=10, r=10))
-                    st.plotly_chart(fig_qng, width="stretch")
+                    st.plotly_chart(fig_qng, width="stretch", theme=None)
                 else:
                     st.info("Kalıp çıkaracak kadar tekrarlayan soru bulunamadı.")
 
@@ -1015,7 +1381,7 @@ Lütfen Türkçe ve maddeler halinde şu 3 başlıkta somut öneri ver:
                 comp_melt = comp_df.reset_index().melt(id_vars="complaint_category", var_name="Ürün", value_name="Adet")
                 fig_comp = px.bar(comp_melt, x="complaint_category", y="Adet", color="Ürün", barmode="group")
                 fig_comp.update_layout(height=360, xaxis_title="Kategori", margin=dict(t=20, b=20, l=20, r=20))
-                st.plotly_chart(fig_comp, width="stretch")
+                st.plotly_chart(fig_comp, width="stretch", theme=None)
             else:
                 st.info("Karşılaştırılacak olumsuz şikayet verisi henüz yok.")
 
@@ -1073,7 +1439,13 @@ Lütfen Türkçe, maddeler halinde ve doğrudan aksiyon alınabilir şu 4 başl�
                 with st.container(border=True):
                     st.markdown(rapor_metni)
 
-                pdf_bytes = create_pdf_report(meta, rapor_metni, s_rev_a, s_rev_b)
+                _brand_name = st.text_input(
+                    "\U0001f3e2 Rapor Marka / Firma Ad\u0131 (White-Label - Opsiyonel)",
+                    placeholder="\u00d6rn: ABC Kozmetik veya XYZ Dijital Ajans (Bo\u015f b\u0131rak\u0131rsan varsay\u0131lan ba\u015fl\u0131k kullan\u0131l\u0131r)",
+                    key="pdf_brand_name",
+                )
+                _meta_pdf = {**meta, "firma_adi": _brand_name}
+                pdf_bytes = create_pdf_report(_meta_pdf, rapor_metni, s_rev_a, s_rev_b)
                 dosya_adi = f"Rakip_Analiz_Raporu_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
 
                 btn_col1, btn_col2, btn_col3 = st.columns(3)
