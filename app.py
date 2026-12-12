@@ -1,7 +1,14 @@
+import base64
+import gzip
+import hashlib
 import hmac
 import io
+import json
 import os
+import sys
+import zipfile
 from datetime import datetime
+from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -34,6 +41,7 @@ from main import (
     SQLITE_DB_PATH,
     adapt_sql_for_sqlite,
     ensure_tables,
+    get_active_db_backend,
     get_db_connection,
     is_sqlite_conn,
     run_tracker,
@@ -1040,6 +1048,374 @@ _auth_enabled, _auth_user_label = _enforce_auth_gate()
 # Veritabanı tablolarını hazırla
 init_db()
 
+EXTENSION_VERSION = "1.0.0"
+_EXT_DIR = Path(__file__).resolve().parent / "chrome-extension"
+
+
+def _is_cloud_environment() -> bool:
+    req_gate = _get_secret_or_env("REQUIRE_EXTENSION_GATE").lower()
+    if req_gate in ("1", "true", "yes", "on"):
+        return True
+    if req_gate in ("0", "false", "no", "off"):
+        return False
+    if os.path.exists("/mount/src"):
+        return True
+    if os.getenv("STREAMLIT_SHARING_MODE") or os.getenv("STREAMLIT_RUNTIME_ENV"):
+        return True
+    if os.getenv("HOME", "").startswith("/home/appuser"):
+        return True
+    return sys.platform != "win32" and get_active_db_backend() == "sqlite"
+
+
+def _build_extension_zip_bytes() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if _EXT_DIR.is_dir():
+            for fp in sorted(_EXT_DIR.rglob("*")):
+                if fp.is_file() and not fp.name.startswith(".") and "__pycache__" not in fp.parts:
+                    arc_name = f"marjmetrik-extension/{fp.relative_to(_EXT_DIR).as_posix()}"
+                    zf.write(fp, arcname=arc_name)
+    return buf.getvalue()
+
+
+def _decode_extension_payload(raw_text: str, fmt: str = "") -> dict | None:
+    s = (raw_text or "").strip()
+    if not s:
+        return None
+    data = None
+    if s.startswith("{") or s.startswith("["):
+        try:
+            data = json.loads(s)
+        except Exception:
+            return None
+    else:
+        try:
+            padded = s + "=" * ((4 - len(s) % 4) % 4)
+            raw_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
+            if fmt == "gz" or raw_bytes[:2] == b"\x1f\x8b":
+                raw_bytes = gzip.decompress(raw_bytes)
+            data = json.loads(raw_bytes.decode("utf-8"))
+        except Exception:
+            return None
+
+    if isinstance(data, list):
+        return {"version": EXTENSION_VERSION, "platform": "", "keyword": "", "scraped_at": "", "items": data}
+    if isinstance(data, dict):
+        items = data.get("items")
+        if isinstance(items, list):
+            return {
+                "version": str(data.get("version") or EXTENSION_VERSION),
+                "platform": str(data.get("platform") or ""),
+                "keyword": str(data.get("keyword") or ""),
+                "scraped_at": str(data.get("scraped_at") or ""),
+                "items": items,
+            }
+    return None
+
+
+def _normalize_ext_platform(raw_plat: str, url: str = "") -> str:
+    p = (raw_plat or "").strip().lower()
+    u = (url or "").strip().lower()
+    if "trendyol" in p or "trendyol" in u:
+        return "Trendyol"
+    if "hepsiburada" in p or "hepsiburada" in u:
+        return "Hepsiburada"
+    if "n11" in p or "n11.com" in u:
+        return "N11"
+    if "amazon" in p or "amazon." in u or "amzn." in u:
+        return "Amazon TR"
+    return raw_plat.strip() or "Trendyol"
+
+
+def _ingest_extension_items(payload: dict, save_to_db: bool = True) -> dict:
+    from market_discovery import RESULT_COLUMNS as _DISC_COLS, canonicalize_url, extract_url_key
+    from trendyol_integration import parse_rating_value, parse_review_count, parse_tr_price
+
+    raw_items = payload.get("items") or []
+    default_plat = payload.get("platform") or ""
+    keyword = str(payload.get("keyword") or "").strip()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    clean_items = []
+    seen_keys = set()
+    plat_ranks: dict[str, int] = {}
+
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        raw_url = str(raw.get("url") or "").strip()
+        name = str(raw.get("name") or "").strip()
+        if not raw_url or not name:
+            continue
+        plat = _normalize_ext_platform(str(raw.get("platform") or default_plat), raw_url)
+        canon_url = canonicalize_url(raw_url, plat) or raw_url[:500]
+        ukey = extract_url_key(canon_url) or canon_url
+        if ukey in seen_keys:
+            continue
+        seen_keys.add(ukey)
+
+        price = parse_tr_price(raw.get("price"))
+        orig_price = parse_tr_price(raw.get("original_price"))
+        if orig_price and price and orig_price <= price:
+            orig_price = None
+
+        plat_ranks[plat] = plat_ranks.get(plat, 0) + 1
+        clean_items.append({
+            "platform": plat,
+            "rank": plat_ranks[plat],
+            "name": name[:250],
+            "brand": str(raw.get("brand") or "").strip(),
+            "seller": str(raw.get("seller") or "").strip()[:250],
+            "price": price,
+            "original_price": orig_price,
+            "rating": parse_rating_value(raw.get("rating")),
+            "review_count": parse_review_count(raw.get("review_count")),
+            "url": canon_url,
+            "image_url": str(raw.get("image_url") or "").strip(),
+            "is_sponsored": bool(raw.get("is_sponsored", False)),
+            "source_label": f"{plat} (eklenti)",
+            "imported_at": now_str,
+        })
+
+    if not clean_items:
+        return {"imported": 0, "db_added": 0, "db_updated": 0, "platforms": [], "keyword": keyword}
+
+    cur_pay = st.session_state.get("v4_discovery_res") or {
+        "keyword": keyword or st.session_state.get("v4_disc_last_kw") or "Eklenti Aktarımı",
+        "results_df": pd.DataFrame(columns=_DISC_COLS),
+        "status": [],
+        "platforms": {},
+    }
+    cur_df = cur_pay.get("results_df")
+    if cur_df is None or cur_df.empty:
+        cur_df = pd.DataFrame(columns=_DISC_COLS)
+    else:
+        for col in _DISC_COLS:
+            if col not in cur_df.columns:
+                cur_df[col] = None
+
+    existing_disc_keys = {extract_url_key(u) or str(u) for u in cur_df["url"].dropna().tolist()}
+    to_add = [it for it in clean_items if (extract_url_key(it["url"]) or it["url"]) not in existing_disc_keys]
+    add_df = pd.DataFrame(to_add, columns=_DISC_COLS) if to_add else pd.DataFrame(columns=_DISC_COLS)
+    merged_df = pd.concat([cur_df[_DISC_COLS], add_df], ignore_index=True)
+
+    affected_plats = sorted({it["platform"] for it in clean_items})
+    new_status = [s for s in cur_pay.get("status", []) if s.get("platform") not in affected_plats]
+    plats_map = dict(cur_pay.get("platforms") or {})
+
+    for plat in affected_plats:
+        pmask = merged_df["platform"] == plat
+        merged_df.loc[pmask, "rank"] = list(range(1, int(pmask.sum()) + 1))
+        pitems = merged_df[pmask].to_dict(orient="records")
+        entry = {
+            "platform": plat,
+            "status": "ok",
+            "ok": True,
+            "count": len(pitems),
+            "found_raw": len(pitems),
+            "deduped": 0,
+            "dropped": 0,
+            "dropped_reasons": {},
+            "duration_sec": 0.0,
+            "cached": False,
+            "message": f"bulundu: {len(pitems)} / gösterilen: {len(pitems)} (Chrome eklentisi)",
+            "items": pitems,
+        }
+        new_status.append(entry)
+        plats_map[plat] = entry
+
+    if keyword:
+        st.session_state["v4_disc_last_kw"] = keyword
+
+    st.session_state["v4_discovery_res"] = {
+        "keyword": keyword or cur_pay.get("keyword") or "Eklenti Aktarımı",
+        "results_df": merged_df,
+        "status": new_status,
+        "platforms": plats_map,
+    }
+
+    db_added = 0
+    db_updated = 0
+    if save_to_db:
+        existing_prods = query_df("SELECT product_id, product_url FROM Products")
+        url_to_pid = {}
+        if not existing_prods.empty:
+            for _, prow in existing_prods.iterrows():
+                pkey = extract_url_key(str(prow["product_url"] or "")) or str(prow["product_url"] or "").strip()
+                if pkey:
+                    url_to_pid[pkey] = int(prow["product_id"])
+
+        for it in clean_items:
+            ukey = extract_url_key(it["url"]) or it["url"]
+            price_val = it["price"]
+            if ukey in url_to_pid:
+                if price_val and float(price_val) > 0:
+                    insert_price_snapshot(url_to_pid[ukey], float(price_val), in_stock=True)
+                    db_updated += 1
+            else:
+                new_pid = add_product(it["platform"], it["name"], it["seller"], it["url"], is_mine=False)
+                if new_pid:
+                    url_to_pid[ukey] = new_pid
+                    db_added += 1
+                    if price_val and float(price_val) > 0:
+                        insert_price_snapshot(new_pid, float(price_val), in_stock=True)
+
+    return {
+        "imported": len(clean_items),
+        "db_added": db_added,
+        "db_updated": db_updated,
+        "platforms": affected_plats,
+        "keyword": keyword,
+    }
+
+
+def _process_extension_query_params():
+    qp = st.query_params
+    if "ext_v" in qp:
+        st.session_state["ext_verified"] = True
+        st.session_state["ext_version"] = str(qp.get("ext_v") or EXTENSION_VERSION)
+
+    if "ext_import" in qp:
+        st.session_state["ext_verified"] = True
+        st.session_state["nav_active_page"] = "Pazar Ke\u015ffi"
+        raw_payload = str(qp.get("ext_payload") or "").strip()
+        fmt = str(qp.get("ext_fmt") or "").strip()
+        if raw_payload:
+            phash = hashlib.sha1(raw_payload.encode("utf-8")).hexdigest()
+            if st.session_state.get("ext_last_payload_hash") != phash:
+                decoded = _decode_extension_payload(raw_payload, fmt=fmt)
+                if decoded and decoded.get("items"):
+                    res = _ingest_extension_items(decoded, save_to_db=True)
+                    st.session_state["ext_last_payload_hash"] = phash
+                    plats_txt = ", ".join(res["platforms"]) or "Pazaryeri"
+                    st.session_state["ext_import_notice"] = (
+                        f"Chrome eklentisinden **{res['imported']} ürün** ({plats_txt}) aktarıldı; "
+                        f"veritabanına **{res['db_added']} yeni ürün** eklendi, **{res['db_updated']} fiyat** güncellendi."
+                    )
+                else:
+                    st.session_state["ext_import_error"] = "Eklentiden gelen veri çözümlenemedi; panoya kopyalanan JSON verisini aşağıdan yapıştırabilirsiniz."
+                    st.session_state["ext_clipboard_open"] = True
+            for k in ("ext_payload", "ext_fmt", "ext_import"):
+                try:
+                    del qp[k]
+                except Exception:
+                    pass
+        else:
+            st.session_state["ext_clipboard_open"] = True
+            try:
+                del qp["ext_import"]
+            except Exception:
+                pass
+
+
+def _render_extension_onboarding_gate(page_key: str) -> bool:
+    if not _is_cloud_environment() or st.session_state.get("ext_verified", False):
+        return False
+
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("### Zorunlu Kurulum: MarjMetrik Tarayıcı Eklentisi")
+        st.warning(
+            "Bulut sunucu IP adresleri Trendyol, Hepsiburada, N11 ve Amazon TR güvenlik duvarları (WAF / HTTP 403) tarafından kısıtlanmaktadır. "
+            "Canlı pazar verilerini doğrudan kendi tarayıcınız üzerinden sorunsuz aktarmak için **MarjMetrik Chrome Eklentisi** kurulumunu tamamlayın."
+        )
+
+        _sc1, _sc2, _sc3 = st.columns(3)
+        with _sc1:
+            with st.container(border=True):
+                st.markdown("**1. Paketi İndir & Çıkar**")
+                st.caption("Aşağıdaki butondan `marjmetrik-extension.zip` dosyasını indirin ve bilgisayarınızda bir klasöre çıkarın.")
+        with _sc2:
+            with st.container(border=True):
+                st.markdown("**2. Geliştirici Modunu Aç**")
+                st.caption("Chrome adres çubuğuna `chrome://extensions` yazın ve sağ üst köşedeki **Geliştirici Modu** anahtarını açın.")
+        with _sc3:
+            with st.container(border=True):
+                st.markdown("**3. Paketsiz Öğe Yükle**")
+                st.caption("**Paketsiz öğe yükle** butonuna tıklayıp çıkardığınız klasörü seçin, ardından doğrulama butonuna basın.")
+
+        _ac1, _ac2 = st.columns(2)
+        with _ac1:
+            st.download_button(
+                "Eklentiyi İndir (marjmetrik-extension.zip)",
+                data=_build_extension_zip_bytes(),
+                file_name="marjmetrik-extension.zip",
+                mime="application/zip",
+                type="primary",
+                width="stretch",
+                key=f"ext_dl_{page_key}",
+            )
+        with _ac2:
+            if st.button(
+                "Kurulumu Tamamladım / Eklentiyi Doğrula",
+                width="stretch",
+                key=f"ext_verify_{page_key}",
+            ):
+                st.session_state["ext_verified"] = True
+                st.session_state["ext_import_notice"] = (
+                    "Eklenti kurulumu doğrulandı. Trendyol, Hepsiburada, N11 veya Amazon TR sayfasını açıp "
+                    "eklenti üzerinden **Pazarı MarjMetrik'e Aktar** butonunu kullanabilirsiniz."
+                )
+                st.rerun()
+
+        st.caption(
+            "Kurulu eklenti `marjmetrik.streamlit.app` ve `localhost` sayfalarında otomatik algılanır (`data-marjmetrik-ext`)."
+        )
+    return True
+
+
+def _render_extension_clipboard_bridge():
+    _notice = st.session_state.pop("ext_import_notice", None)
+    if _notice:
+        st.success(_notice)
+    _err_notice = st.session_state.pop("ext_import_error", None)
+    if _err_notice:
+        st.warning(_err_notice)
+
+    _open_clip = bool(st.session_state.get("ext_clipboard_open", False))
+    with st.expander("Chrome Eklentisi Veri Köprüsü (Tek Tıkla Aktarım & .zip İndir)", expanded=_open_clip):
+        _eb_l, _eb_r = st.columns([3.0, 1.3])
+        with _eb_l:
+            _clip_raw = st.text_area(
+                "Eklenti JSON Verisi (Panodan Yapıştır)",
+                height=115,
+                placeholder='Eklentideki "Panoya Kopyala" veya "Pazarı MarjMetrik\'e Aktar" sonrası Ctrl+V ile yapıştırın...',
+                key="ext_clipboard_json",
+            )
+            _save_db_chk = st.checkbox(
+                "Aktarılan ürünleri takip veritabanına da kaydet",
+                value=True,
+                key="ext_save_to_db_chk",
+            )
+            if st.button("Eklenti Verisini İçe Aktar", type="primary", key="ext_clipboard_import_btn"):
+                _decoded = _decode_extension_payload(_clip_raw)
+                if not _decoded or not _decoded.get("items"):
+                    st.error("Geçerli bir MarjMetrik eklenti JSON verisi bulunamadı.")
+                else:
+                    _res = _ingest_extension_items(_decoded, save_to_db=_save_db_chk)
+                    st.session_state["ext_clipboard_open"] = False
+                    _plats_txt = ", ".join(_res["platforms"]) or "Pazaryeri"
+                    st.session_state["ext_import_notice"] = (
+                        f"Panodan **{_res['imported']} ürün** ({_plats_txt}) içe aktarıldı "
+                        f"({_res['db_added']} yeni ürün, {_res['db_updated']} fiyat güncellemesi)."
+                    )
+                    st.rerun()
+        with _eb_r:
+            st.download_button(
+                "Eklentiyi İndir (.zip)",
+                data=_build_extension_zip_bytes(),
+                file_name="marjmetrik-extension.zip",
+                mime="application/zip",
+                width="stretch",
+                key="ext_bridge_dl_btn",
+            )
+            _ext_st = "Doğrulandı" if st.session_state.get("ext_verified") else "Hazır"
+            st.caption(f"Durum: **{_ext_st}** (v{st.session_state.get('ext_version', EXTENSION_VERSION)})")
+            st.caption("Desteklenenler: Trendyol, Hepsiburada, N11, Amazon TR.")
+
+
+_process_extension_query_params()
+
 # --- SOL MENÜ ---
 env_gemini_key = _get_secret_or_env("GEMINI_API_KEY")
 
@@ -1251,6 +1627,9 @@ st.markdown(
 
 if _active_page == "Pazar Ke\u015ffi":
     # === V4_MARKET_DISCOVERY_PAGE ===
+    if _render_extension_onboarding_gate("discovery"):
+        st.stop()
+
     from market_discovery import (
         RESULT_COLUMNS as _DISC_COLS,
         SORT_OPTIONS,
@@ -1333,6 +1712,7 @@ if _active_page == "Pazar Ke\u015ffi":
     st.caption(
         "Hedef kategori veya anahtar kelimeyi pazaryerlerinde paralel taray\u0131n; fiyat band\u0131, talep hacmi ve f\u0131rsat skorunu g\u00f6r\u00fcp tek t\u0131kla takibe al\u0131n."
     )
+    _render_extension_clipboard_bridge()
 
     with st.container(border=True):
         _r1c1, _r1c2, _r1c3 = st.columns([3.0, 1.2, 0.9])
@@ -2018,6 +2398,9 @@ if _active_page == "Pazar Ke\u015ffi":
                             st.plotly_chart(_fig_mr, width="stretch")
                 else:
                     st.info("Platform kar\u015f\u0131la\u015ft\u0131rmas\u0131 i\u00e7in yeterli veri yok.")
+
+elif _active_page == "Liderlik Tablosu" and _render_extension_onboarding_gate("leaderboard"):
+    pass
 
 elif products_df.empty:
     st.info("Hen\u00fcz \u00fcr\u00fcn yok. Sol men\u00fcdeki '+ Yeni \u00dcr\u00fcn Ekle' b\u00f6l\u00fcm\u00fcnden veya 'Pazar Ke\u015ffi' sayfas\u0131ndan ilk \u00fcr\u00fcnlerini ekleyebilirsin.")

@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "MarjMetrik — Pazaryeri Veri Köprüsü",
+  "version": "1.0.0",
+  "description": "Trendyol, Hepsiburada, N11 ve Amazon TR sayfalarından ürün ve pazar verilerini tek tıkla MarjMetrik paneline aktarır.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "https://*.trendyol.com/*",
+    "https://*.hepsiburada.com/*",
+    "https://*.n11.com/*",
+    "https://*.amazon.com.tr/*",
+    "https://marjmetrik.streamlit.app/*",
+    "https://*.streamlit.app/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "MarjMetrik Veri Köprüsü"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.trendyol.com/*",
+        "https://*.hepsiburada.com/*",
+        "https://*.n11.com/*",
+        "https://*.amazon.com.tr/*",
+        "https://marjmetrik.streamlit.app/*",
+        "https://*.streamlit.app/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

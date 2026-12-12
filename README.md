@@ -46,8 +46,9 @@ Erişim korumalarını aşmaya çalışmadan tamamen meşru veri girişi seçene
 - **Türkçe NLP:** Stopword temizliğiyle 2'li/3'lü **N-Gram** şikayet madenciliği ve **Log-Odds Ratio** ayırt edici kelime analizi.
 - **AI & Raporlama:** Google Gemini destekli karşılaştırmalı strateji + CRO önerileri, Matplotlib grafikli White-Label PDF (`marjmetrik_rakip_analiz_*.pdf`) ve 7/24 Telegram fiyat/stok/yorum krizi alarmları.
 
-### 6. Şifreli Giriş & UI v6 Son Cilası (`app.py`)
+### 6. Şifreli Giriş, Bulut Eklenti Köprüsü & UI v6 Son Cilası (`app.py`, `chrome-extension/`)
 - **Auth Gate:** `st.secrets` veya `.env` (`APP_USERNAME`, `APP_PASSWORD` / `APP_ACCESS_KEY`) üzerinden `hmac.compare_digest` ile sabit zamanlı doğrulama; yetkisiz erişimde sol menü ve veritabanı sorgularını durdurma, sol menüde güvenli **Çıkış Yap** butonu ve şifre tanımlı değilken geliştirme modu geçişi.
+- **Chrome Eklentisi (Manifest V3) & Zorunlu Bulut Kurulum Kapısı:** Bulut veri merkezi IP engellerini (HTTP 403) aşmak için Trendyol, Hepsiburada, N11 ve Amazon TR sayfalarından gerçek tarayıcı DOM/JSON-LD verilerini toplayıp `marjmetrik.streamlit.app/?ext_import=1` üzerinden tek tıkla aktaran `chrome-extension/` paketi, anlık `.zip` indirme ve bulut ortamında otomatik algılamalı (`data-marjmetrik-ext`) kurulum kapısı.
 - **UI v6 ("Derin Gece & Zümrüt"):** Güncel Streamlit `width="stretch"` standardı (sıfır deprecation uyarısı), taşmasız multiselect ve sarılabilir sekme çubukları.
 
 ---
@@ -56,7 +57,8 @@ Erişim korumalarını aşmaya çalışmadan tamamen meşru veri girişi seçene
 
 | Dosya | Sorumluluk |
 | :--- | :--- |
-| `app.py` | Auth Gate, UI v6 tema sistemi, 7 sayfalık Streamlit arayüzü, grafikler, Excel/PDF dışa aktarım |
+| `app.py` | Auth Gate, bulut eklenti kurulum kapısı, UI v6 tema sistemi, 7 sayfalık Streamlit arayüzü, grafikler, Excel/PDF dışa aktarım |
+| `chrome-extension/` | Manifest V3 tarayıcı eklentisi (`manifest.json`, `content.js`, `popup.html`, `popup.js`) — 4 pazaryerinden DOM veri çekimi ve tek tıkla aktarım |
 | `market_discovery.py` | Paralel çoklu pazaryeri araması, N11/Amazon/Hepsiburada/Trendyol adaptörleri, Fırsat Skoru |
 | `trendyol_integration.py` | Arama sayfası HTML/HAR aktarımı, manuel link JSON-LD, CSV import, Circuit Breaker, Partner API iskeleti |
 | `pricing_engine.py` | Taban fiyat formülü, net kâr/marj hesabı, 4 fiyatlandırma stratejisi ve stok dışı fırsat motoru |
