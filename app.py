@@ -25,6 +25,7 @@ from analytics import (
     wilson_lower_bound,
 )
 from main import ensure_tables, run_tracker
+from scraper import detect_platform, fetch_product_meta
 from notifier import send_telegram_document, send_telegram_message
 
 load_dotenv()
@@ -575,30 +576,98 @@ with st.sidebar:
                 placeholder="AIzaSy...",
             )
     st.divider()
-    st.header("➕ Yeni Ürün Ekle")
-    with st.form("add_product_form", clear_on_submit=True):
-        platform = st.selectbox("Platform", ["Trendyol", "Hepsiburada"])
-        p_name = st.text_input("Ürün Adı", placeholder="Örn: C Vitamini Serum")
-        seller = st.text_input("Satıcı Adı", placeholder="Örn: Rakip Mağaza")
-        url = st.text_input("Ürün Linki", placeholder="https://www.trendyol.com/...")
-        is_mine = st.checkbox("Bu benim kendi ürünüm")
-        submitted = st.form_submit_button("Veritabanına Kaydet")
+    st.header("\u2795 Yeni \u00dcr\u00fcn Ekle")
+    _PLAT_LIST = ["Trendyol", "Hepsiburada", "Amazon TR", "N11"]
+    _add_tab1, _add_tab2 = st.tabs(["Tekli (Auto-Fill)", "Toplu Link"])
 
-        if submitted:
-            if p_name and url:
-                try:
-                    add_product(platform, p_name, seller, url, is_mine)
-                    st.success("Ürün eklendi!")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Hata (Link zaten ekli olabilir): {e}")
+    with _add_tab1:
+        _af_url = st.text_input(
+            "\u00dcr\u00fcn Linki",
+            placeholder="Trendyol, Hepsiburada, Amazon TR veya N11 linki...",
+            key="af_url_input",
+        )
+        if st.button("\u2728 Bilgileri Otomatik \u00c7ek", use_container_width=True, key="btn_autofill"):
+            if _af_url.strip():
+                with st.spinner("Link taran\u0131yor (platform, isim, sat\u0131c\u0131)..."):
+                    try:
+                        _meta = fetch_product_meta(_af_url.strip())
+                        st.session_state["af_plat"] = _meta["platform"] if _meta["platform"] in _PLAT_LIST else "Trendyol"
+                        if _meta["name"]:
+                            st.session_state["af_name"] = _meta["name"]
+                        if _meta["seller"]:
+                            st.session_state["af_seller"] = _meta["seller"]
+                        if _meta.get("price"):
+                            st.success(f"\u00c7ekildi: {_meta['platform']} | {_meta['price']:.2f} TL")
+                        else:
+                            st.info(f"Platform alg\u0131land\u0131 ({_meta['platform']}). \u0130smi elle tamamlayabilirsin.")
+                    except Exception as _ae:
+                        st.error(f"Auto-Fill hatas\u0131: {_ae}")
             else:
-                st.warning("Ürün adı ve linki zorunludur.")
+                st.warning("\u00d6nce bir \u00fcr\u00fcn linki yap\u0131\u015ft\u0131r.")
+
+        _def_plat = st.session_state.get("af_plat", detect_platform(_af_url) if _af_url else "Trendyol")
+        _plat_idx = _PLAT_LIST.index(_def_plat) if _def_plat in _PLAT_LIST else 0
+
+        with st.form("add_product_form", clear_on_submit=False):
+            platform = st.selectbox("Platform", _PLAT_LIST, index=_plat_idx)
+            p_name = st.text_input("\u00dcr\u00fcn Ad\u0131", value=st.session_state.get("af_name", ""), placeholder="\u00d6rn: C Vitamini Serum")
+            seller = st.text_input("Sat\u0131c\u0131 Ad\u0131", value=st.session_state.get("af_seller", ""), placeholder="\u00d6rn: Rakip Ma\u011faza")
+            is_mine = st.checkbox("Bu benim kendi \u00fcr\u00fcn\u00fcm")
+            submitted = st.form_submit_button("Veritaban\u0131na Kaydet", type="primary", use_container_width=True)
+
+            if submitted:
+                _final_url = _af_url.strip()
+                if p_name.strip() and _final_url:
+                    try:
+                        add_product(platform, p_name.strip(), seller.strip(), _final_url, is_mine)
+                        for _k in ["af_plat", "af_name", "af_seller"]:
+                            st.session_state.pop(_k, None)
+                        st.success("\u00dcr\u00fcn eklendi!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Hata (Link zaten ekli olabilir): {e}")
+                else:
+                    st.warning("\u00dcr\u00fcn ad\u0131 ve linki zorunludur.")
+
+    with _add_tab2:
+        st.caption("Her sat\u0131ra 1 \u00fcr\u00fcn linki yap\u0131\u015ft\u0131r (Trendyol, Hepsiburada, Amazon TR, N11).")
+        _bulk_urls = st.text_area("Toplu Link Listesi", height=120, placeholder="https://www.trendyol.com/...\nhttps://www.amazon.com.tr/...\nhttps://www.n11.com/...", key="bulk_urls_txt")
+        _bulk_fetch = st.checkbox("\u0130simleri otomatik \u00e7ek (yava\u015f ama tam)", value=False, key="bulk_fetch_chk")
+        if st.button("\U0001f4e5 Toplu Ekle", use_container_width=True, key="btn_bulk_add"):
+            _lines = [ln.strip() for ln in (_bulk_urls or "").splitlines() if ln.strip().startswith("http")]
+            if not _lines:
+                st.warning("En az 1 ge\u00e7erli http/https linki gir.")
+            else:
+                _eklenen, _hata = 0, 0
+                _prog = st.progress(0.0)
+                for _i, _u in enumerate(_lines):
+                    _p = detect_platform(_u)
+                    _nm, _sl = "", ""
+                    if _bulk_fetch:
+                        try:
+                            _m = fetch_product_meta(_u)
+                            _p = _m.get("platform") or _p
+                            _nm = _m.get("name") or ""
+                            _sl = _m.get("seller") or ""
+                        except Exception:
+                            pass
+                    if not _nm:
+                        _slug = _u.split("?")[0].rstrip("/").split("/")[-1].replace("-", " ").strip()
+                        _nm = (_slug[:60].title()) if len(_slug) > 3 else f"{_p} \u00dcr\u00fcn\u00fc #{_i+1}"
+                    try:
+                        add_product(_p, _nm, _sl, _u, False)
+                        _eklenen += 1
+                    except Exception:
+                        _hata += 1
+                    _prog.progress((_i + 1) / len(_lines))
+                st.success(f"+{_eklenen} \u00fcr\u00fcn eklendi" + (f" ({_hata} atland\u0131/mevcut)" if _hata else ""))
+                if _eklenen > 0:
+                    st.rerun()
 
     st.divider()
     st.header("🚀 Botu Çalıştır")
     if st.button("Fiyat, Yorum & Soruları Şimdi Tara", type="primary", width="stretch"):
-        with st.spinner("Trendyol & Hepsiburada taranıyor (fiyat, stok, yorum ve soru-cevap)..."):
+        with st.spinner("Trendyol, Hepsiburada, Amazon TR & N11 taranıyor (fiyat, stok, yorum ve soru-cevap)..."):
             run_tracker()
         st.success("Tarama tamamlandı!")
         st.rerun()
@@ -614,17 +683,20 @@ questions_df = query_df("SELECT * FROM Questions")
 all_prices_df = query_df("SELECT product_id, price, in_stock, scraped_at FROM PriceHistory ORDER BY scraped_at ASC")
 _plat_cnt = products_df["platform"].nunique() if not products_df.empty else 0
 _last_ts = pd.to_datetime(all_prices_df["scraped_at"]).max().strftime("%d.%m.%Y %H:%M") if not all_prices_df.empty else "Hen\u00fcz yok"
+from alerts import load_alert_history as _load_ah_hero, load_collections, save_collection
+_alarm_cnt = len(_load_ah_hero())
 st.markdown(
     f"""
     <div class="saas-hero">
         <div>
             <h1>Rakip &amp; Yorum Analiz Paneli</h1>
-            <p>Trendyol &amp; Hepsiburada Ger\u00e7ek Zamanl\u0131 Fiyat, Stok ve M\u00fc\u015fteri \u0130stihbarat\u0131</p>
+            <p>Trendyol, Hepsiburada, Amazon TR &amp; N11 Ger\u00e7ek Zamanl\u0131 Fiyat, Stok ve M\u00fc\u015fteri \u0130stihbarat\u0131</p>
         </div>
         <div class="saas-badges">
             <span class="saas-pill saas-pill-live">&#9679; Canl\u0131 \u0130zleme</span>
             <span class="saas-pill">{len(products_df)} \u00dcr\u00fcn &bull; {_plat_cnt} Platform</span>
             <span class="saas-pill">Son Tarama: {_last_ts}</span>
+            <span class="saas-pill">&#128276; {_alarm_cnt} Alarm</span>
         </div>
     </div>
     """,
@@ -644,7 +716,91 @@ st.divider()
 if products_df.empty:
     st.info("Henüz ürün yok. Sol menüden ilk ürün linkini ekleyebilirsin.")
 else:
+    # === TERMINATOR_V3_OPS_BAR ===
+    _all_products_df = products_df.copy()
+    _coll_map = load_collections()
+    _existing_colls = sorted({v for v in _coll_map.values() if v})
+
+    _op_c1, _op_c2 = st.columns([2, 3])
+    with _op_c1:
+        _sel_coll = st.selectbox(
+            "\U0001f5c2\ufe0f Koleksiyon / Kategori Filtresi",
+            ["T\u00fcm\u00fc"] + _existing_colls + (["Etiketsiz"] if _existing_colls else []),
+            key="v3_coll_filter",
+        )
+    with _op_c2:
+        with st.expander("\U0001f3f7\ufe0f \u00dcr\u00fcn\u00fc Koleksiyona Ata / D\u00fczenle", expanded=False):
+            _ac1, _ac2, _ac3 = st.columns([2, 2, 1])
+            with _ac1:
+                _tag_prod = st.selectbox("\u00dcr\u00fcn", _all_products_df["product_name"].tolist(), key="v3_tag_prod")
+            with _ac2:
+                _tag_pid = int(_all_products_df[_all_products_df["product_name"] == _tag_prod]["product_id"].iloc[0])
+                _tag_val = st.text_input(
+                    "Koleksiyon Ad\u0131",
+                    value=_coll_map.get(str(_tag_pid), ""),
+                    placeholder="\u00d6rn: Kozmetik, M\u00fc\u015fteri A",
+                    key="v3_tag_val",
+                )
+            with _ac3:
+                st.write("")
+                st.write("")
+                if st.button("Kaydet", key="v3_tag_save", use_container_width=True):
+                    save_collection(_tag_pid, _tag_val)
+                    st.rerun()
+
+    if _sel_coll != "T\u00fcm\u00fc":
+        if _sel_coll == "Etiketsiz":
+            _keep_ids = [int(pid) for pid in products_df["product_id"] if str(int(pid)) not in _coll_map]
+        else:
+            _keep_ids = [int(pid) for pid in products_df["product_id"] if _coll_map.get(str(int(pid))) == _sel_coll]
+        if _keep_ids:
+            products_df = products_df[products_df["product_id"].isin(_keep_ids)].copy()
+            reviews_df = reviews_df[reviews_df["product_id"].isin(_keep_ids)].copy() if not reviews_df.empty else reviews_df
+            questions_df = questions_df[questions_df["product_id"].isin(_keep_ids)].copy() if not questions_df.empty else questions_df
+            all_prices_df = all_prices_df[all_prices_df["product_id"].isin(_keep_ids)].copy() if not all_prices_df.empty else all_prices_df
+        else:
+            st.warning(f"'{_sel_coll}' koleksiyonunda hen\u00fcz \u00fcr\u00fcn yok, t\u00fcm \u00fcr\u00fcnler g\u00f6steriliyor.")
+
     summary_df = build_summary_table(products_df, all_prices_df, reviews_df, questions_df)
+
+    # === BUGUN NE DEGISTI (SON 24 SAAT) ===
+    _cutoff_24h = pd.Timestamp.now() - pd.Timedelta(hours=24)
+    _changes_24h = []
+    if not all_prices_df.empty:
+        _p24 = all_prices_df.copy()
+        _p24["scraped_at"] = pd.to_datetime(_p24["scraped_at"], errors="coerce")
+        _p24 = _p24.dropna(subset=["scraped_at"]).sort_values("scraped_at")
+        _name_lookup = dict(zip(products_df["product_id"], products_df["product_name"]))
+        for _pid, _grp in _p24.groupby("product_id"):
+            if len(_grp) >= 2 and _grp["scraped_at"].iloc[-1] >= _cutoff_24h:
+                _p_old = float(_grp["price"].iloc[-2])
+                _p_new = float(_grp["price"].iloc[-1])
+                _nm = str(_name_lookup.get(_pid, f"#{_pid}"))[:34]
+                if _p_old > 0 and abs(_p_new - _p_old) >= 0.01:
+                    _pct = ((_p_new - _p_old) / _p_old) * 100
+                    _ico = "\U0001f4c9" if _p_new < _p_old else "\U0001f4c8"
+                    _changes_24h.append(f"{_ico} **{_nm}**: {_p_old:.2f} TL \u2192 {_p_new:.2f} TL ({_pct:+.1f}%)")
+                _s_old = 1 if (pd.isna(_grp["in_stock"].iloc[-2]) or bool(_grp["in_stock"].iloc[-2])) else 0
+                _s_new = 1 if (pd.isna(_grp["in_stock"].iloc[-1]) or bool(_grp["in_stock"].iloc[-1])) else 0
+                if _s_old == 1 and _s_new == 0:
+                    _changes_24h.append(f"\U0001f6a8 **{_nm}**: Stok t\u00fckendi!")
+                elif _s_old == 0 and _s_new == 1:
+                    _changes_24h.append(f"\u2705 **{_nm}**: Tekrar sto\u011fa girdi!")
+
+    if not reviews_df.empty and "scraped_at" in reviews_df.columns:
+        _r24 = reviews_df.copy()
+        _r24["scraped_at"] = pd.to_datetime(_r24["scraped_at"], errors="coerce")
+        _r24_neg = _r24[(_r24["scraped_at"] >= _cutoff_24h) & (_r24["rating"] <= 2)]
+        if len(_r24_neg) > 0:
+            _changes_24h.append(f"\U0001f525 Son 24 saatte **{len(_r24_neg)} adet yeni 1-2\u2b50 olumsuz yorum** tespit edildi.")
+
+    with st.expander(f"\u26a1 Bug\u00fcn Ne De\u011fi\u015fti? (Son 24 Saat \u2022 {len(_changes_24h)} hareket)", expanded=bool(_changes_24h)):
+        if _changes_24h:
+            for _chg in _changes_24h[:12]:
+                st.markdown(f"- {_chg}")
+        else:
+            st.caption("Son 24 saatte fiyat, stok veya kritik olumsuz yorum de\u011fi\u015fikli\u011fi tespit edilmedi.")
+
 
     # === YONETICI OZETI BANDI ===
     import html as _html
@@ -758,6 +914,62 @@ else:
             lead_view = lead_view.sort_values("Şikayet (%)", ascending=True)
         else:
             lead_view = lead_view.sort_values("Yorum", ascending=False)
+
+        # === TERMINATOR_V3_QUICK_FILTER ===
+        _qf1, _qf2 = st.columns([2, 2])
+        with _qf1:
+            _q_search = st.text_input(
+                "\U0001f50e H\u0131zl\u0131 \u00dcr\u00fcn / Sat\u0131c\u0131 Ara",
+                placeholder="\u00dcr\u00fcn ad\u0131 veya sat\u0131c\u0131 yaz...",
+                key="v3_lead_search",
+            )
+        with _qf2:
+            _avail_plats = sorted(lead_view["Platform"].dropna().astype(str).unique().tolist())
+            _plat_sel = st.multiselect(
+                "Platform Filtresi",
+                options=_avail_plats,
+                default=_avail_plats,
+                key="v3_lead_plats",
+            )
+
+        _chip = st.radio(
+            "H\u0131zl\u0131 Durum Filtresi",
+            [
+                "T\u00fcm\u00fc",
+                "\U0001f534 Sto\u011fu Bitenler",
+                "\U0001f4c9 F\u0131rsat / Fiyat\u0131 D\u00fc\u015fenler",
+                "\u26a0\ufe0f Y\u00fcksek \u015eikayet (%20+)",
+                "\u2b50 Sadece Benim \u00dcr\u00fcn\u00fcm",
+            ],
+            horizontal=True,
+            key="v3_lead_chip",
+        )
+
+        if _q_search.strip():
+            _q_low = _q_search.strip().lower()
+            _mask_q = (
+                lead_view["\u00dcr\u00fcn Ad\u0131"].astype(str).str.lower().str.contains(_q_low, regex=False, na=False)
+                | lead_view["Sat\u0131c\u0131"].astype(str).str.lower().str.contains(_q_low, regex=False, na=False)
+            )
+            lead_view = lead_view[_mask_q]
+
+        if _plat_sel:
+            lead_view = lead_view[lead_view["Platform"].astype(str).isin(_plat_sel)]
+
+        if _chip == "\U0001f534 Sto\u011fu Bitenler":
+            lead_view = lead_view[lead_view["Stok"].astype(str).str.contains("T\u00fckendi|Yok|D\u0131\u015f\u0131", case=False, na=False)]
+        elif _chip == "\U0001f4c9 F\u0131rsat / Fiyat\u0131 D\u00fc\u015fenler":
+            _z_num = pd.to_numeric(lead_view["Z-Skoru"], errors="coerce")
+            lead_view = lead_view[
+                lead_view["Fiyat Durumu"].astype(str).str.contains("D\u00fc\u015f\u00fc\u015f|F\u0131rsat|\u0130ndirim|Dip|Ucuz", case=False, na=False)
+                | (_z_num <= -1.0)
+            ]
+        elif _chip == "\u26a0\ufe0f Y\u00fcksek \u015eikayet (%20+)":
+            lead_view = lead_view[pd.to_numeric(lead_view["\u015eikayet (%)"], errors="coerce") >= 20.0]
+        elif _chip == "\u2b50 Sadece Benim \u00dcr\u00fcn\u00fcm":
+            lead_view = lead_view[lead_view["T\u00fcr"].astype(str).str.contains("Benim", case=False, na=False)]
+
+        st.caption(f"G\u00f6sterilen: **{len(lead_view)}** / {len(summary_df)} \u00fcr\u00fcn")
 
         st.dataframe(lead_view, width="stretch", hide_index=True)
 
@@ -1183,6 +1395,137 @@ else:
                 st.plotly_chart(fig_lo, width="stretch", theme=None)
             else:
                 st.info("Log-Odds analizi için iki üründe de yeterli tekrarlanan kelime bulunamadı.")
+
+
+        st.divider()
+        # === TERMINATOR_V3_ANALYTICS ===
+        import plotly.express as _px_v3
+        from analytics import extract_ngrams, build_campaign_heatmap, build_sentiment_trend
+
+        st.subheader("\U0001f3af Pazar Konumland\u0131rma Matrisi (Fiyat vs. Puan D\u00f6rtgeni)")
+        st.caption("Medyan fiyat ve medyan puan \u00e7izgilerine g\u00f6re t\u00fcm \u00fcr\u00fcnlerin pazardaki stratejik konumu.")
+        _mat_df = summary_df.dropna(subset=["G\u00fcncel Fiyat (TL)", "Ort. Puan"]).copy()
+        if len(_mat_df) >= 2:
+            _med_p = float(_mat_df["G\u00fcncel Fiyat (TL)"].median())
+            _med_r = float(_mat_df["Ort. Puan"].median())
+            _mat_df["_boyut"] = _mat_df["Yorum"].fillna(0).astype(float) + 8.0
+
+            def _quad_label(row):
+                if row["G\u00fcncel Fiyat (TL)"] <= _med_p and row["Ort. Puan"] >= _med_r:
+                    return "\U0001f31f Y\u0131ld\u0131zlar (Uygun + Y\u00fcksek Puan)"
+                if row["G\u00fcncel Fiyat (TL)"] > _med_p and row["Ort. Puan"] >= _med_r:
+                    return "\U0001f451 Premium Liderler"
+                if row["G\u00fcncel Fiyat (TL)"] > _med_p and row["Ort. Puan"] < _med_r:
+                    return "\U0001f3af F\u0131rsat Hedefleri (Pahal\u0131 + Zay\u0131f)"
+                return "\u26a0\ufe0f Riskli B\u00f6lge (Ucuz + D\u00fc\u015f\u00fck Puan)"
+
+            _mat_df["Stratejik B\u00f6lge"] = _mat_df.apply(_quad_label, axis=1)
+            _fig_mat = _px_v3.scatter(
+                _mat_df,
+                x="G\u00fcncel Fiyat (TL)",
+                y="Ort. Puan",
+                size="_boyut",
+                color="T\u00fcr",
+                hover_name="\u00dcr\u00fcn Ad\u0131",
+                hover_data=["Platform", "Yorum", "\u015eikayet (%)", "Stratejik B\u00f6lge"],
+                size_max=34,
+                height=420,
+            )
+            _fig_mat.add_vline(x=_med_p, line_dash="dash", line_color="#94a3b8", annotation_text=f"Medyan: {_med_p:.0f} TL")
+            _fig_mat.add_hline(y=_med_r, line_dash="dash", line_color="#94a3b8", annotation_text=f"Medyan: {_med_r:.2f}\u2b50")
+            _fig_mat.update_layout(margin=dict(l=10, r=10, t=30, b=10))
+            st.plotly_chart(_fig_mat, use_container_width=True)
+
+            _q_counts = _mat_df["Stratejik B\u00f6lge"].value_counts()
+            _qc1, _qc2, _qc3, _qc4 = st.columns(4)
+            _qc1.metric("\U0001f31f Y\u0131ld\u0131zlar", int(_q_counts.get("\U0001f31f Y\u0131ld\u0131zlar (Uygun + Y\u00fcksek Puan)", 0)))
+            _qc2.metric("\U0001f451 Premium Liderler", int(_q_counts.get("\U0001f451 Premium Liderler", 0)))
+            _qc3.metric("\U0001f3af F\u0131rsat Hedefleri", int(_q_counts.get("\U0001f3af F\u0131rsat Hedefleri (Pahal\u0131 + Zay\u0131f)", 0)))
+            _qc4.metric("\u26a0\ufe0f Riskli B\u00f6lge", int(_q_counts.get("\u26a0\ufe0f Riskli B\u00f6lge (Ucuz + D\u00fc\u015f\u00fck Puan)", 0)))
+        else:
+            st.info("Pazar konumland\u0131rma matrisi i\u00e7in en az 2 \u00fcr\u00fcn\u00fcn hem fiyat hem puan verisi olmal\u0131d\u0131r.")
+
+        st.divider()
+        st.subheader("\U0001f50d \u015eikayet K\u00f6k Neden Madencili\u011fi (Bigram / Trigram)")
+        if not reviews_df.empty:
+            _ng_c1, _ng_c2 = st.columns([2, 1])
+            with _ng_c1:
+                _ng_scope = st.selectbox(
+                    "Analiz Kapsam\u0131",
+                    ["T\u00fcm \u00dcr\u00fcnler (Pazar Geneli)"] + products_df["product_name"].tolist(),
+                    key="v3_ngram_scope",
+                )
+            with _ng_c2:
+                _ng_n = st.radio("Kelime Kal\u0131b\u0131", [2, 3], horizontal=True, format_func=lambda x: f"{x}'li Kal\u0131p", key="v3_ngram_n")
+
+            _neg_pool = reviews_df[reviews_df["rating"] <= 3].copy()
+            if _ng_scope != "T\u00fcm \u00dcr\u00fcnler (Pazar Geneli)":
+                _sel_pid = int(products_df[products_df["product_name"] == _ng_scope]["product_id"].iloc[0])
+                _neg_pool = _neg_pool[_neg_pool["product_id"] == _sel_pid]
+
+            _neg_texts = _neg_pool["review_text"].dropna().astype(str).tolist()
+            if len(_neg_texts) >= 2:
+                _ng_df = extract_ngrams(_neg_texts, n=_ng_n, top_k=12)
+                if not _ng_df.empty:
+                    _col_x = _ng_df.columns[1]
+                    _col_y = _ng_df.columns[0]
+                    _fig_ng = _px_v3.bar(
+                        _ng_df.sort_values(_col_x, ascending=True),
+                        x=_col_x,
+                        y=_col_y,
+                        orientation="h",
+                        color=_col_x,
+                        color_continuous_scale="Reds",
+                        height=380,
+                    )
+                    _fig_ng.update_layout(showlegend=False, coloraxis_showscale=False, margin=dict(l=10, r=10, t=20, b=10))
+                    st.plotly_chart(_fig_ng, use_container_width=True)
+                else:
+                    st.info("Tekrarlayan belirgin bir \u015fikayet kal\u0131b\u0131 bulunamad\u0131.")
+            else:
+                st.info("K\u00f6k neden madencili\u011fi i\u00e7in bu kapsamda en az 2 olumsuz yorum (1-3\u2b50) gerekir.")
+        else:
+            st.info("Hen\u00fcz yorum verisi yok.")
+
+        st.divider()
+        st.subheader("\U0001f4c5 Kampanya Is\u0131 Haritas\u0131 & Duygu Trendi")
+        _tr_c1, _tr_c2 = st.columns(2)
+        with _tr_c1:
+            st.markdown("**Haftan\u0131n G\u00fcnlerine G\u00f6re Fiyat Sapmas\u0131 (%)**")
+            st.caption("Negatif (ye\u015fil) h\u00fccreler rakiplerin ortalama alt\u0131nda indirim yapt\u0131\u011f\u0131 g\u00fcnleri g\u00f6sterir.")
+            _hm_df = build_campaign_heatmap(all_prices_df, products_df)
+            if not _hm_df.empty and _hm_df.shape[1] >= 1:
+                _fig_hm = _px_v3.imshow(
+                    _hm_df,
+                    text_auto=True,
+                    color_continuous_scale="RdYlGn_r",
+                    color_continuous_midpoint=0,
+                    aspect="auto",
+                    height=340,
+                )
+                _fig_hm.update_layout(margin=dict(l=10, r=10, t=20, b=10))
+                st.plotly_chart(_fig_hm, use_container_width=True)
+            else:
+                st.info("Kampanya \u0131s\u0131 haritas\u0131 i\u00e7in farkl\u0131 g\u00fcnlerde fiyat taramas\u0131 birikmelidir.")
+
+        with _tr_c2:
+            st.markdown("**Zaman \u0130\u00e7inde \u015eikayet Oran\u0131 Trendi (%)**")
+            st.caption("Tarama tarihlerine g\u00f6re 1-3\u2b50 olumsuz yorum oran\u0131ndaki de\u011fi\u015fim.")
+            _st_df = build_sentiment_trend(reviews_df)
+            if not _st_df.empty:
+                _fig_st = _px_v3.line(
+                    _st_df,
+                    x="tarih",
+                    y="sikayet_orani",
+                    markers=True,
+                    hover_data=["toplam_yorum", "ort_puan"],
+                    height=340,
+                )
+                _fig_st.update_traces(line_color="#ef4444", line_width=2.5)
+                _fig_st.update_layout(yaxis_title="\u015eikayet (%)", xaxis_title="Tarih", margin=dict(l=10, r=10, t=20, b=10))
+                st.plotly_chart(_fig_st, use_container_width=True)
+            else:
+                st.info("Duygu trendi i\u00e7in yorum verisi gerekir.")
 
     # ==================== SEKME 3: TEKİL ÜRÜN, BOLLİNGER & S&C ====================
     with tab_single:
@@ -1633,7 +1976,7 @@ Lütfen Türkçe, maddeler halinde ve doğrudan aksiyon alınabilir şu 4 başl�
         yonet_id = int(secili_satir["product_id"])
 
         with st.form("edit_product_form"):
-            plat_list = ["Trendyol", "Hepsiburada"]
+            plat_list = ["Trendyol", "Hepsiburada", "Amazon TR", "N11"]
             mevcut_plat_idx = plat_list.index(secili_satir["platform"]) if secili_satir["platform"] in plat_list else 0
 
             e_plat = st.selectbox("Platform", plat_list, index=mevcut_plat_idx)

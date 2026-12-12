@@ -333,3 +333,54 @@ def distinctive_words_log_odds(
     top_a = df[df["Log-Odds"] > 0].nlargest(top_k, "Log-Odds")
     top_b = df[df["Log-Odds"] < 0].nsmallest(top_k, "Log-Odds")
     return pd.concat([top_a, top_b], ignore_index=True).sort_values("Log-Odds")
+
+
+def build_campaign_heatmap(all_prices_df: pd.DataFrame, products_df: pd.DataFrame) -> pd.DataFrame:
+    """Haftanin gunlerine gore urunlerin kendi ortalamasina kiyasla fiyat sapma (%) matrisini uretir."""
+    if all_prices_df.empty or products_df.empty:
+        return pd.DataFrame()
+    df = all_prices_df.copy()
+    df["scraped_at"] = pd.to_datetime(df["scraped_at"], errors="coerce")
+    df["price"] = pd.to_numeric(df["price"], errors="coerce")
+    df = df.dropna(subset=["scraped_at", "price"])
+    if df.empty:
+        return pd.DataFrame()
+
+    day_map = {
+        0: "Pazartesi", 1: "Sal\u0131", 2: "\u00c7ar\u015famba",
+        3: "Per\u015fembe", 4: "Cuma", 5: "Cumartesi", 6: "Pazar",
+    }
+    day_order = [day_map[i] for i in range(7)]
+    df["gun"] = df["scraped_at"].dt.dayofweek.map(day_map)
+
+    prod_avg = df.groupby("product_id")["price"].transform("mean")
+    df["sapma_pct"] = ((df["price"] - prod_avg) / prod_avg.replace(0, np.nan)) * 100.0
+
+    name_map = dict(zip(products_df["product_id"], products_df["product_name"].astype(str).str.slice(0, 28)))
+    df["urun"] = df["product_id"].map(name_map).fillna(df["product_id"].astype(str))
+
+    piv = df.pivot_table(index="urun", columns="gun", values="sapma_pct", aggfunc="mean")
+    existing_days = [d for d in day_order if d in piv.columns]
+    return piv[existing_days].round(2)
+
+
+def build_sentiment_trend(reviews_df: pd.DataFrame) -> pd.DataFrame:
+    """Yorumlarin tarih bazli olumsuz oran (%) ve hacim trendini uretir."""
+    if reviews_df.empty or "scraped_at" not in reviews_df.columns:
+        return pd.DataFrame()
+    df = reviews_df.copy()
+    df["tarih"] = pd.to_datetime(df["scraped_at"], errors="coerce").dt.date
+    df["rating"] = pd.to_numeric(df["rating"], errors="coerce")
+    df = df.dropna(subset=["tarih", "rating"])
+    if df.empty:
+        return pd.DataFrame()
+
+    df["olumsuz"] = (df["rating"] <= 3).astype(int)
+    grp = df.groupby("tarih").agg(
+        toplam_yorum=("rating", "count"),
+        olumsuz_sayisi=("olumsuz", "sum"),
+        ort_puan=("rating", "mean"),
+    ).reset_index()
+    grp["sikayet_orani"] = (grp["olumsuz_sayisi"] / grp["toplam_yorum"] * 100.0).round(1)
+    grp["ort_puan"] = grp["ort_puan"].round(2)
+    return grp.sort_values("tarih")

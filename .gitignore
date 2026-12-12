@@ -24,3 +24,5 @@ tarama.log
 alert_config.json
 alarm_gecmisi.json
 *.pyc
+
+collections.json

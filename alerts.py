@@ -60,3 +60,29 @@ def log_alert(alert_type: str, product_name: str, platform: str, message: str):
     hist = hist[:100]
     with open(HISTORY_PATH, "w", encoding="utf-8") as f:
         json.dump(hist, f, ensure_ascii=False, indent=2)
+
+COLLECTIONS_PATH = "collections.json"
+
+
+def load_collections() -> dict:
+    if os.path.exists(COLLECTIONS_PATH):
+        try:
+            with open(COLLECTIONS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if str(v).strip()}
+        except Exception:
+            pass
+    return {}
+
+
+def save_collection(product_id: int, collection_name: str):
+    data = load_collections()
+    key = str(int(product_id))
+    val = (collection_name or "").strip()
+    if val:
+        data[key] = val
+    else:
+        data.pop(key, None)
+    with open(COLLECTIONS_PATH, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)

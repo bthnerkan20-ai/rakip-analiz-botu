@@ -43,16 +43,34 @@ def _extract_hb_sku(url: str) -> str | None:
     return match.group(1).upper() if match else None
 
 
+def detect_platform(url: str) -> str:
+    u = (url or "").lower()
+    if "hepsiburada" in u:
+        return "Hepsiburada"
+    if "trendyol" in u:
+        return "Trendyol"
+    if "amazon." in u or "amzn." in u:
+        return "Amazon TR"
+    if "n11.com" in u:
+        return "N11"
+    return "Trendyol"
+
+
 def fetch_product_price(url: str) -> dict | None:
-    """Trendyol ve Hepsiburada ürün sayfalarından fiyat ve stok bilgisini çeker."""
-    is_hb = "hepsiburada" in url.lower()
+    """Trendyol, Hepsiburada, Amazon TR ve N11 urun sayfalarindan fiyat, stok ve satici bilgisini ceker."""
+    u_low = url.lower()
+    is_hb = "hepsiburada" in u_low
+    is_amz = ("amazon." in u_low) or ("amzn." in u_low)
+    is_n11 = "n11.com" in u_low
+    platform = detect_platform(url)
+    use_headed = is_hb
 
     with sync_playwright() as p:
         launch_kwargs = {
-            "headless": not is_hb,
-            "args": ["--disable-blink-features=AutomationControlled"] + (["--window-position=-2400,-2400"] if is_hb else []),
+            "headless": not use_headed,
+            "args": ["--disable-blink-features=AutomationControlled"] + (["--window-position=-2400,-2400"] if use_headed else []),
         }
-        if is_hb:
+        if use_headed:
             launch_kwargs["channel"] = "chrome"
         browser = p.chromium.launch(**launch_kwargs)
         context = browser.new_context(
@@ -64,9 +82,9 @@ def fetch_product_price(url: str) -> dict | None:
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=35000)
-            page.wait_for_timeout(3000 if is_hb else 2000)
+            page.wait_for_timeout(3000 if (is_hb or is_amz) else 2000)
 
-            # 1) Öncelikli yöntem: JSON-LD (Hem Trendyol hem Hepsiburada destekler)
+            # 1) Oncelikli yontem: JSON-LD (Trendyol, Hepsiburada, N11)
             scripts = page.locator('script[type="application/ld+json"]').all_inner_texts()
             for raw in scripts:
                 try:
@@ -78,16 +96,20 @@ def fetch_product_price(url: str) -> dict | None:
                 for item in items:
                     if isinstance(item, dict) and item.get("@type") == "Product":
                         offers = item.get("offers", {})
-                        if isinstance(offers, list):
+                        if isinstance(offers, list) and offers:
                             offers = offers[0]
+                        if not isinstance(offers, dict):
+                            offers = {}
                         price_raw = offers.get("price") or offers.get("lowPrice")
                         price = _parse_tr_price(price_raw)
                         availability = str(offers.get("availability", "")).lower()
+                        seller_obj = offers.get("seller") or item.get("brand") or {}
+                        seller_name = seller_obj.get("name", "") if isinstance(seller_obj, dict) else str(seller_obj or "")
 
                         in_stock = "outofstock" not in availability
                         if in_stock:
                             sold_out_sel = (
-                                "button:has-text('Tükendi'), button:has-text('Stokta Yok'), "
+                                "button:has-text('T\u00fckendi'), button:has-text('Stokta Yok'), "
                                 ".add-to-basket-button.disabled, [data-test-id='out-of-stock']"
                             )
                             if page.locator(sold_out_sel).count() > 0:
@@ -95,27 +117,69 @@ def fetch_product_price(url: str) -> dict | None:
 
                         if price:
                             return {
-                                "name": item.get("name", "Bilinmeyen Ürün"),
+                                "name": item.get("name", "Bilinmeyen \u00dcr\u00fcn"),
                                 "price": price,
                                 "in_stock": in_stock,
+                                "seller": seller_name.strip(),
+                                "platform": platform,
                             }
 
-            # 2) Hepsiburada DOM yedeği (JSON-LD bulunamazsa)
+            # 2) Hepsiburada DOM yedegi
             if is_hb:
-                price_selectors = [
-                    '[data-test-id="price-current-price"]',
-                    '[data-bind*="markupText"]',
-                    'span[id="offering-price"]',
-                ]
-                for sel in price_selectors:
+                for sel in ['[data-test-id="price-current-price"]', '[data-bind*="markupText"]', 'span[id="offering-price"]']:
                     el = page.locator(sel).first
                     if el.count() > 0:
                         price = _parse_tr_price(el.inner_text())
                         if price:
                             title_el = page.locator("h1").first
-                            name = title_el.inner_text().strip() if title_el.count() > 0 else "Hepsiburada Ürünü"
-                            in_stock = page.locator("button:has-text('Tükendi'), [data-test-id='out-of-stock']").count() == 0
-                            return {"name": name, "price": price, "in_stock": in_stock}
+                            name = title_el.inner_text().strip() if title_el.count() > 0 else "Hepsiburada \u00dcr\u00fcn\u00fc"
+                            in_stock = page.locator("button:has-text('T\u00fckendi'), [data-test-id='out-of-stock']").count() == 0
+                            return {"name": name, "price": price, "in_stock": in_stock, "seller": "", "platform": platform}
+
+            # 3) Amazon TR DOM tarayici
+            if is_amz:
+                amz_sels = [
+                    "#corePriceDisplay_desktop_feature_div .a-price .a-offscreen",
+                    "#corePrice_feature_div .a-price .a-offscreen",
+                    "#priceblock_ourprice",
+                    "#priceblock_dealprice",
+                    ".a-price .a-offscreen",
+                ]
+                price = None
+                for sel in amz_sels:
+                    el = page.locator(sel).first
+                    if el.count() > 0:
+                        price = _parse_tr_price(el.inner_text())
+                        if price:
+                            break
+                title_el = page.locator("#productTitle, h1").first
+                name = title_el.inner_text().strip() if title_el.count() > 0 else "Amazon TR \u00dcr\u00fcn\u00fc"
+                seller_el = page.locator("#sellerProfileTriggerId, #merchant-info a").first
+                seller_name = seller_el.inner_text().strip() if seller_el.count() > 0 else "Amazon.com.tr"
+                avail_el = page.locator("#availability").first
+                avail_txt = avail_el.inner_text().lower() if avail_el.count() > 0 else ""
+                in_stock = not any(k in avail_txt for k in ["mevcut de\u011fil", "stokta yok", "t\u00fckendi", "unavailable"])
+                if price:
+                    return {"name": name, "price": price, "in_stock": in_stock, "seller": seller_name, "platform": platform}
+
+            # 4) N11 DOM yedegi
+            if is_n11:
+                n11_sels = [".newPrice ins", 'meta[itemprop="price"]', ".priceContainer .newPrice", ".unf-p-summary-price"]
+                price = None
+                for sel in n11_sels:
+                    el = page.locator(sel).first
+                    if el.count() > 0:
+                        raw_v = el.get_attribute("content") if sel.startswith("meta") else el.inner_text()
+                        price = _parse_tr_price(raw_v)
+                        if price:
+                            break
+                title_el = page.locator("h1.proName, h1").first
+                name = title_el.inner_text().strip() if title_el.count() > 0 else "N11 \u00dcr\u00fcn\u00fc"
+                seller_el = page.locator(".unf-p-seller-name, .sallerName, a[title*='Ma\u011faza']").first
+                seller_name = seller_el.inner_text().strip() if seller_el.count() > 0 else ""
+                in_stock = page.locator("button:has-text('T\u00fckendi'), .outOfStock, .soldOut").count() == 0
+                if price:
+                    return {"name": name, "price": price, "in_stock": in_stock, "seller": seller_name, "platform": platform}
         finally:
             browser.close()
     return None
@@ -430,19 +494,107 @@ def fetch_hepsiburada_questions(url: str, max_questions: int = 25) -> list[dict]
 
 
 # ==================== ORTAK YÖNLENDİRİCİLER ====================
+# ==================== AMAZON TR & N11 YORUM ====================
+def fetch_amazon_reviews(url: str, max_reviews: int = 20) -> list[dict]:
+    reviews = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
+        context = browser.new_context(user_agent=HEADERS["User-Agent"], locale="tr-TR", viewport={"width": 1366, "height": 768})
+        page = context.new_page()
+        page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(2500)
+            cards = page.locator('[data-hook="review"]')
+            for i in range(min(cards.count(), max_reviews)):
+                card = cards.nth(i)
+                rid = card.get_attribute("id") or f"amz_{i}"
+                body_el = card.locator('[data-hook="review-body"]').first
+                text = body_el.inner_text().strip() if body_el.count() > 0 else ""
+                if not text:
+                    continue
+                rate_el = card.locator('[data-hook="review-star-rating"], [data-hook="cmps-review-star-rating"]').first
+                rate_txt = rate_el.inner_text() if rate_el.count() > 0 else "5"
+                m = re.search(r"(\d)", rate_txt)
+                rating = int(m.group(1)) if m else 5
+                reviews.append({"id": rid, "rating": rating, "text": text})
+        except Exception:
+            pass
+        finally:
+            browser.close()
+    return reviews
+
+
+def fetch_n11_reviews(url: str, max_reviews: int = 20) -> list[dict]:
+    reviews = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
+        context = browser.new_context(user_agent=HEADERS["User-Agent"], locale="tr-TR", viewport={"width": 1366, "height": 768})
+        page = context.new_page()
+        page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(2000)
+            # Once JSON-LD icindeki yorumlara bak
+            for raw in page.locator('script[type="application/ld+json"]').all_inner_texts():
+                try:
+                    data = json.loads(raw)
+                except Exception:
+                    continue
+                items = data if isinstance(data, list) else [data]
+                for item in items:
+                    if isinstance(item, dict) and isinstance(item.get("review"), list):
+                        for idx, rv in enumerate(item["review"][:max_reviews]):
+                            txt = str(rv.get("reviewBody", "")).strip()
+                            if not txt:
+                                continue
+                            rt = rv.get("reviewRating", {})
+                            rating = int(float(rt.get("ratingValue", 5))) if isinstance(rt, dict) else 5
+                            reviews.append({"id": f"n11_{idx}_{abs(hash(txt)) % 100000}", "rating": rating, "text": txt})
+            # DOM yedegi
+            if not reviews:
+                cards = page.locator("li.comment, .review-item")
+                for i in range(min(cards.count(), max_reviews)):
+                    txt = cards.nth(i).locator("p").first.inner_text().strip() if cards.nth(i).locator("p").count() > 0 else ""
+                    if txt:
+                        reviews.append({"id": f"n11_dom_{i}_{abs(hash(txt)) % 100000}", "rating": 5, "text": txt})
+        except Exception:
+            pass
+        finally:
+            browser.close()
+    return reviews[:max_reviews]
+
+
+def fetch_product_meta(url: str) -> dict:
+    """Linkten platform, urun adi, satici ve fiyat bilgisini otomatik ceker (Auto-Fill)."""
+    plat = detect_platform(url)
+    data = fetch_product_price(url)
+    if data:
+        return {
+            "platform": data.get("platform") or plat,
+            "name": str(data.get("name", "")).strip(),
+            "seller": str(data.get("seller", "")).strip(),
+            "price": data.get("price"),
+            "in_stock": data.get("in_stock", True),
+        }
+    return {"platform": plat, "name": "", "seller": "", "price": None, "in_stock": True}
+
+
 def fetch_reviews(url: str, platform: str = "", max_reviews: int = 30) -> list[dict]:
-    low = f"{platform} {url}".lower()
-    if "hepsiburada" in low:
+    p = (platform or detect_platform(url)).lower()
+    if "hepsiburada" in p or "hepsiburada" in url.lower():
         return fetch_hepsiburada_reviews(url, max_reviews=max_reviews)
-    if "trendyol" in low:
-        return fetch_trendyol_reviews(url, max_reviews=max_reviews)
-    return []
+    if "amazon" in p or "amazon." in url.lower() or "amzn." in url.lower():
+        return fetch_amazon_reviews(url, max_reviews=min(max_reviews, 20))
+    if "n11" in p or "n11.com" in url.lower():
+        return fetch_n11_reviews(url, max_reviews=min(max_reviews, 20))
+    return fetch_trendyol_reviews(url, max_reviews=max_reviews)
 
 
 def fetch_questions(url: str, platform: str = "", max_questions: int = 25) -> list[dict]:
-    low = f"{platform} {url}".lower()
-    if "hepsiburada" in low:
+    p = (platform or detect_platform(url)).lower()
+    if "hepsiburada" in p or "hepsiburada" in url.lower():
         return fetch_hepsiburada_questions(url, max_questions=max_questions)
-    if "trendyol" in low:
+    if "trendyol" in p or "trendyol" in url.lower():
         return fetch_trendyol_questions(url, max_questions=max_questions)
     return []
