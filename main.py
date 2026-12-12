@@ -4,6 +4,7 @@ import pandas as pd
 import pyodbc
 from analytics import analyze_price_anomaly
 from notifier import send_telegram_message
+from alerts import load_alert_config, log_alert
 from scraper import fetch_product_price, fetch_questions, fetch_reviews
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -104,22 +105,61 @@ def run_tracker():
                     cur.execute("SELECT scraped_at, price FROM PriceHistory WHERE product_id = ? ORDER BY scraped_at ASC", (product_id,))
                     anomali = analyze_price_anomaly(pd.DataFrame.from_records(cur.fetchall(), columns=["scraped_at", "price"]))
 
+                    alert_cfg = load_alert_config()
                     if prev_row:
                         old_price = float(prev_row[0])
                         old_stock = int(prev_row[1]) if prev_row[1] is not None else 1
-                        if new_price < old_price:
-                            diff = ((old_price - new_price) / old_price) * 100
-                            send_telegram_message(
-                                f"📉 FİYAT DÜŞTÜ! ({anomali['badge']})\nPlatform: {platform} | Ürün: {product_name}\n"
-                                f"Eski: {old_price:.2f} TL -> Yeni: {new_price:.2f} TL (-%{diff:.1f})\n"
-                                f"Ort: {anomali['mean']:.2f} TL | Z: {anomali['z_score']:+.2f}\nLink: {url}"
-                            )
-                        if old_stock == 1 and new_stock == 0:
-                            send_telegram_message(f"🚨 RAKİP STOĞU TÜKENDİ! ({platform})\nÜrün: {product_name}\nLink: {url}")
-                        elif old_stock == 0 and new_stock == 1:
-                            send_telegram_message(f"✅ ÜRÜN TEKRAR STOĞA GİRDİ! ({platform})\nÜrün: {product_name} ({new_price:.2f} TL)\nLink: {url}")
+                        _price_alert_sent = False
 
+                        if old_price > 0 and new_price < old_price:
+                            diff = ((old_price - new_price) / old_price) * 100
+                            if alert_cfg.get("notify_price", True) and diff >= float(alert_cfg.get("price_drop_pct", 5.0)):
+                                send_telegram_message(
+                                    f"\U0001f4c9 F\u0130YAT SAVA\u015eI / D\u00dc\u015e\u00dc\u015e! ({anomali['badge']})\n"
+                                    f"Platform: {platform} | \u00dcr\u00fcn: {product_name}\n"
+                                    f"Eski: {old_price:.2f} TL -> Yeni: {new_price:.2f} TL (-%{diff:.1f})\n"
+                                    f"Ort: {anomali['mean']:.2f} TL | Z: {anomali['z_score']:+.2f}\nLink: {url}"
+                                )
+                                log_alert("Fiyat D\u00fc\u015f\u00fc\u015f\u00fc", product_name, platform, f"{old_price:.2f} -> {new_price:.2f} TL (-%{diff:.1f})")
+                                _price_alert_sent = True
+
+                        elif old_price > 0 and new_price > old_price:
+                            diff_up = ((new_price - old_price) / old_price) * 100
+                            if alert_cfg.get("notify_price", True) and diff_up >= float(alert_cfg.get("price_rise_pct", 10.0)):
+                                send_telegram_message(
+                                    f"\U0001f4c8 RAK\u0130P F\u0130YAT ARTIRDI! ({anomali['badge']})\n"
+                                    f"Platform: {platform} | \u00dcr\u00fcn: {product_name}\n"
+                                    f"Eski: {old_price:.2f} TL -> Yeni: {new_price:.2f} TL (+%{diff_up:.1f})\n"
+                                    f"Ort: {anomali['mean']:.2f} TL | Z: {anomali['z_score']:+.2f}\nLink: {url}"
+                                )
+                                log_alert("Fiyat Art\u0131\u015f\u0131", product_name, platform, f"{old_price:.2f} -> {new_price:.2f} TL (+%{diff_up:.1f})")
+                                _price_alert_sent = True
+
+                        if (not _price_alert_sent) and alert_cfg.get("notify_zscore", True) and anomali.get("count", 0) >= 3 and abs(anomali.get("z_score", 0.0)) >= 2.0:
+                            send_telegram_message(
+                                f"\u26a1 Z-SKORU ANOMAL\u0130S\u0130! ({anomali['badge']})\n"
+                                f"Platform: {platform} | \u00dcr\u00fcn: {product_name}\n"
+                                f"G\u00fcncel: {new_price:.2f} TL | Ort: {anomali['mean']:.2f} TL | Z: {anomali['z_score']:+.2f}\nLink: {url}"
+                            )
+                            log_alert("Z-Skoru Anomalisi", product_name, platform, f"{new_price:.2f} TL (Z: {anomali['z_score']:+.2f})")
+
+                        if alert_cfg.get("notify_stock", True):
+                            if old_stock == 1 and new_stock == 0:
+                                send_telegram_message(
+                                    f"\U0001f6a8 FIRSAT: RAK\u0130P STO\u011eU T\u00dcKEND\u0130! ({platform})\n"
+                                    f"\u00dcr\u00fcn: {product_name}\nFiyat/reklam avantaj\u0131 i\u00e7in f\u0131rsat a\u00e7\u0131k.\nLink: {url}"
+                                )
+                                log_alert("Stok T\u00fckendi", product_name, platform, "Rakip stok d\u0131\u015f\u0131 kald\u0131 (F\u0131rsat)")
+                            elif old_stock == 0 and new_stock == 1:
+                                send_telegram_message(
+                                    f"\u2705 \u00dcR\u00dcN TEKRAR STO\u011eA G\u0130RD\u0130! ({platform})\n"
+                                    f"\u00dcr\u00fcn: {product_name} ({new_price:.2f} TL)\nLink: {url}"
+                                )
+                                log_alert("Sto\u011fa Girdi", product_name, platform, f"Tekrar stokta ({new_price:.2f} TL)")
+
+                alert_cfg = load_alert_config()
                 yeni_yorum = 0
+                yeni_kriz_yorum = 0
                 for rev in fetch_reviews(url, platform=platform, max_reviews=30):
                     try:
                         clean_text = _fit_str(rev.get("text", ""), text_max)
@@ -151,6 +191,8 @@ def run_tracker():
                                 (product_id, rating, sentiment, category, clean_text),
                             )
                         yeni_yorum += 1
+                        if rating <= 2:
+                            yeni_kriz_yorum += 1
                     except Exception:
                         continue
 
@@ -172,6 +214,13 @@ def run_tracker():
                         continue
 
                 conn.commit()
+                if alert_cfg.get("notify_crisis", True) and yeni_kriz_yorum >= int(alert_cfg.get("crisis_min_neg", 2)):
+                    send_telegram_message(
+                        f"\U0001f525 YORUM KR\u0130Z\u0130 ALARMI! ({platform})\n"
+                        f"\u00dcr\u00fcn: {product_name}\n"
+                        f"Son taramada {yeni_kriz_yorum} adet yeni 1-2\u2b50 olumsuz yorum tespit edildi!\nLink: {url}"
+                    )
+                    log_alert("Yorum Krizi", product_name, platform, f"+{yeni_kriz_yorum} adet 1-2\u2b50 yeni olumsuz yorum")
                 print(f"   -> +{yeni_yorum} yeni yorum, +{yeni_soru} yeni soru-cevap kaydedildi.")
             except Exception as e:
                 print(f"   [ÜRÜN HATASI] {product_name}: {e}")

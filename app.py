@@ -647,6 +647,7 @@ else:
     summary_df = build_summary_table(products_df, all_prices_df, reviews_df, questions_df)
 
     # === YONETICI OZETI BANDI ===
+    import html as _html
     _fiyat_s = summary_df.dropna(subset=["G\u00fcncel Fiyat (TL)"])
     _stok_disi = summary_df[summary_df["Stok"].astype(str).str.contains("T\u00fckendi|Yok|D\u0131\u015f\u0131", case=False, na=False)]
     if not _stok_disi.empty:
@@ -696,9 +697,9 @@ else:
     st.markdown(
         f"""
         <div class="exec-grid">
-            <div class="exec-card opp"><div class="exec-tag">F\u0131rsat &amp; Stok</div><div class="exec-title">{_firsat_baslik}</div><div class="exec-desc">{_firsat_metin}</div></div>
-            <div class="exec-card risk"><div class="exec-tag">\u015eikayet Riski</div><div class="exec-title">{_risk_baslik}</div><div class="exec-desc">{_risk_metin}</div></div>
-            <div class="exec-card pos"><div class="exec-tag">Pazar Konumu</div><div class="exec-title">{_konum_baslik}</div><div class="exec-desc">{_konum_metin}</div></div>
+            <div class="exec-card opp"><div class="exec-tag">F\u0131rsat &amp; Stok</div><div class="exec-title">{_html.escape(str(_firsat_baslik))}</div><div class="exec-desc">{_html.escape(str(_firsat_metin))}</div></div>
+            <div class="exec-card risk"><div class="exec-tag">\u015eikayet Riski</div><div class="exec-title">{_html.escape(str(_risk_baslik))}</div><div class="exec-desc">{_html.escape(str(_risk_metin))}</div></div>
+            <div class="exec-card pos"><div class="exec-tag">Pazar Konumu</div><div class="exec-title">{_html.escape(str(_konum_baslik))}</div><div class="exec-desc">{_html.escape(str(_konum_metin))}</div></div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -865,6 +866,51 @@ else:
             s4.metric("Fiyat Konumland\u0131rmas\u0131", _konum, delta=f"{_sim_price - _curr_p:+.0f} TL de\u011fi\u015fim", delta_color="off")
 
             _sim_df["K\u0131sa Ad"] = _sim_df["\u00dcr\u00fcn Ad\u0131"].apply(lambda x: short_label(str(x), 24))
+            with st.expander("\U0001f4b0 Net K\u00e2r, Komisyon & Ba\u015faba\u015f Hesaplay\u0131c\u0131", expanded=True):
+                pc1, pc2, pc3, pc4 = st.columns(4)
+                with pc1:
+                    _maliyet = st.number_input("\u00dcr\u00fcn Maliyeti (TL, KDV Dahil)", min_value=0.0, value=round(_curr_p * 0.40, 2), step=5.0, key="sim_cost")
+                with pc2:
+                    _kom_pct = st.number_input("Pazaryeri Komisyonu (%)", min_value=0.0, max_value=60.0, value=20.0, step=0.5, key="sim_comm")
+                with pc3:
+                    _kargo = st.number_input("Kargo + Paketleme (TL)", min_value=0.0, value=55.0, step=2.5, key="sim_ship")
+                with pc4:
+                    _kdv_pct = st.number_input("KDV Oran\u0131 (%)", min_value=0.0, max_value=40.0, value=20.0, step=1.0, key="sim_vat")
+
+                def _calc_profit(fiyat_val):
+                    kom_t = fiyat_val * (_kom_pct / 100.0)
+                    sat_kdv = fiyat_val * (_kdv_pct / (100.0 + _kdv_pct)) if _kdv_pct > 0 else 0.0
+                    alis_kdv = _maliyet * (_kdv_pct / (100.0 + _kdv_pct)) if _kdv_pct > 0 else 0.0
+                    gider_kdv = (kom_t + _kargo) * (20.0 / 120.0)
+                    odenecek_kdv = max(0.0, sat_kdv - alis_kdv - gider_kdv)
+                    net_k = fiyat_val - _maliyet - kom_t - _kargo - odenecek_kdv
+                    return net_k, kom_t, odenecek_kdv
+
+                _net_kar, _kom_tl, _od_kdv = _calc_profit(_sim_price)
+                _curr_net_kar, _, _ = _calc_profit(_curr_p)
+                _kar_fark = _net_kar - _curr_net_kar
+                _marj_pct = (_net_kar / _sim_price * 100.0) if _sim_price > 0 else 0.0
+                _roi_pct = (_net_kar / _maliyet * 100.0) if _maliyet > 0 else 0.0
+                _top_kesinti = _kom_tl + _kargo + _od_kdv
+
+                _lo, _hi = 0.0, max(5000.0, _maliyet * 5.0 + _kargo * 5.0)
+                for _ in range(35):
+                    _mid = (_lo + _hi) / 2.0
+                    if _calc_profit(_mid)[0] < 0:
+                        _lo = _mid
+                    else:
+                        _hi = _mid
+                _basabas = _hi
+
+                k1, k2, k3, k4 = st.columns(4)
+                k1.metric("\u00dcr\u00fcn Ba\u015f\u0131 Net K\u00e2r", f"{_net_kar:.2f} TL", delta=f"{_kar_fark:+.2f} TL (mevcuta g\u00f6re)")
+                k2.metric("Net K\u00e2r Marj\u0131", f"%{_marj_pct:.1f}", delta=f"ROI: %{_roi_pct:.0f}", delta_color="off")
+                k3.metric("Toplam Kesinti", f"{_top_kesinti:.2f} TL", delta=f"Kom: {_kom_tl:.0f} | KDV: {_od_kdv:.0f} TL", delta_color="off")
+                k4.metric("Ba\u015faba\u015f Fiyat\u0131", f"{_basabas:.2f} TL", delta="Zarar etmeme s\u0131n\u0131r\u0131", delta_color="off")
+
+                if _net_kar < 0:
+                    st.error(f"\U0001f6a8 Dikkat: {_sim_price:.2f} TL fiyatta \u00fcr\u00fcn ba\u015f\u0131 {abs(_net_kar):.2f} TL zarar ediyorsun! En az {_basabas:.2f} TL olmal\u0131.")
+
             fig_sim = px.bar(
                 _sim_df,
                 x="G\u00fcncel Fiyat (TL)",
@@ -1323,6 +1369,108 @@ Lütfen Türkçe ve maddeler halinde şu 3 başlıkta somut öneri ver:
         else:
             st.info("Bu ürün için henüz yorum çekilmemiş.")
 
+
+        st.divider()
+        # === AI_OPS_ASISTAN: YORUM CEVAPLAYICI & SEO ===
+        st.subheader("\U0001f916 \u0130\u015f Yapan AI Asistan\u0131 (Cevaplay\u0131c\u0131 & SEO)")
+        ai_t1, ai_t2 = st.tabs(["\U0001f4ac Yorum & Soru Cevaplay\u0131c\u0131", "\U0001f680 \u0130lan & SEO \u0130yile\u015ftirme"])
+
+        with ai_t1:
+            _reply_src = st.radio(
+                "Cevaplanacak Kaynak",
+                ["Olumsuz Yorumlar (1-3 \u2b50)", "M\u00fc\u015fteri Sorular\u0131 (S&C)"],
+                horizontal=True,
+                key=f"ai_rsrc_{secilen_id}",
+            )
+            _items = []
+            if _reply_src.startswith("Olumsuz"):
+                if not neg_reviews.empty:
+                    for _idx, _r in neg_reviews.head(25).iterrows():
+                        _txt = str(_r.get("review_text", "")).strip()
+                        if _txt:
+                            _lbl = f"[{int(_r['rating'])}\u2b50 | {_r.get('complaint_category', 'Genel')}] {short_label(_txt, 85)}"
+                            _items.append((_lbl, _txt, f"Olumsuz M\u00fc\u015fteri Yorumu ({int(_r['rating'])}/5 y\u0131ld\u0131z)"))
+            else:
+                if not prod_questions.empty and "question_text" in prod_questions.columns:
+                    for _idx, _q in prod_questions.head(25).iterrows():
+                        _txt = str(_q.get("question_text", "")).strip()
+                        if _txt:
+                            _items.append((short_label(_txt, 95), _txt, "M\u00fc\u015fteri Sorusu"))
+
+            if not _items:
+                st.info("Bu kategoride cevaplanacak kay\u0131t bulunamad\u0131.")
+            else:
+                rc1, rc2 = st.columns([3, 1])
+                with rc1:
+                    _sel_lbl = st.selectbox("Metin Se\u00e7:", [x[0] for x in _items], key=f"ai_rsel_{secilen_id}")
+                with rc2:
+                    _ton = st.selectbox(
+                        "Marka Tonu",
+                        ["Kurumsal & Profesyonel", "Samimi & S\u0131cak", "Telafi & \u00c7\u00f6z\u00fcm Odakl\u0131"],
+                        key=f"ai_rton_{secilen_id}",
+                    )
+                _sel_item = next(x for x in _items if x[0] == _sel_lbl)
+                st.caption(f"Se\u00e7ilen Metin: {_sel_item[1]}")
+
+                if st.button("\u2728 Haz\u0131r Cevap Tasla\u011f\u0131 \u00dcret", key=f"btn_ai_reply_{secilen_id}"):
+                    if not gemini_api_key:
+                        st.warning("Sol men\u00fcdeki Sistem & AI Ayarlar\u0131 b\u00f6l\u00fcm\u00fcnden Gemini API anahtar\u0131n\u0131 girmelisin.")
+                    else:
+                        _r_prompt = (
+                            f"Sen deneyimli bir e-ticaret m\u00fc\u015fteri ili\u015fkileri uzman\u0131s\u0131n. "
+                            f"\u00dcr\u00fcn: {secilen_ad}. Kaynak t\u00fcr\u00fc: {_sel_item[2]}. "
+                            f"\u0130stenen marka tonu: {_ton}.\n"
+                            f"M\u00fc\u015fteri mesaj\u0131: \"{_sel_item[1]}\"\n\n"
+                            "G\u00f6rev: Trendyol/Hepsiburada sat\u0131c\u0131 panelinden do\u011frudan kopyalan\u0131p yap\u0131\u015ft\u0131r\u0131labilecek, "
+                            "k\u0131sa (en fazla 3-4 c\u00fcmle), empatik, markaya g\u00fcven veren ve di\u011fer potansiyel al\u0131c\u0131lar\u0131 da ikna eden "
+                            "tek bir T\u00fcrk\u00e7e cevap yaz. Sadece cevab\u0131 ver, ba\u015f\u0131na veya sonuna a\u00e7\u0131klama ekleme."
+                        )
+                        with st.spinner("AI cevap tasla\u011f\u0131 haz\u0131rlan\u0131yor..."):
+                            try:
+                                st.session_state[f"ai_reply_out_{secilen_id}"] = generate_ai_report(gemini_api_key, _r_prompt)
+                            except Exception as _e:
+                                st.error(f"AI Hatas\u0131: {_e}")
+
+                if f"ai_reply_out_{secilen_id}" in st.session_state:
+                    st.text_area(
+                        "Kopyalanabilir Cevap Tasla\u011f\u0131 (D\u00fczenleyip kullanabilirsin)",
+                        value=st.session_state[f"ai_reply_out_{secilen_id}"],
+                        height=130,
+                        key=f"ai_reply_box_{secilen_id}",
+                    )
+
+        with ai_t2:
+            st.caption("M\u00fc\u015fteri \u015fikayetlerini ve sorular\u0131n\u0131 analiz ederek sat\u0131\u015f d\u00f6n\u00fc\u015f\u00fcm\u00fcn\u00fc art\u0131racak ba\u015fl\u0131k, a\u00e7\u0131klama ve operasyon \u00f6nerileri \u00fcretir.")
+            if prod_reviews.empty and prod_questions.empty:
+                st.info("SEO ve ilan analizi i\u00e7in \u00f6nce bu \u00fcr\u00fcn\u00fcn yorum veya sorular\u0131 \u00e7ekilmelidir.")
+            else:
+                if st.button("\U0001f680 \u0130lan Ba\u015fl\u0131\u011f\u0131, SEO & Paketleme \u00d6nerisi \u00dcret", key=f"btn_ai_seo_{secilen_id}"):
+                    if not gemini_api_key:
+                        st.warning("Sol men\u00fcdeki Sistem & AI Ayarlar\u0131 b\u00f6l\u00fcm\u00fcnden Gemini API anahtar\u0131n\u0131 girmelisin.")
+                    else:
+                        _neg_list = neg_reviews["review_text"].dropna().astype(str).head(15).tolist() if not neg_reviews.empty else []
+                        _pos_list = prod_reviews[prod_reviews["rating"] >= 4]["review_text"].dropna().astype(str).head(10).tolist() if not prod_reviews.empty else []
+                        _q_list = prod_questions["question_text"].dropna().astype(str).head(15).tolist() if (not prod_questions.empty and "question_text" in prod_questions.columns) else []
+                        _seo_prompt = (
+                            f"Sen Trendyol ve Hepsiburada SEO & d\u00f6n\u00fc\u015f\u00fcm optimizasyonu uzman\u0131s\u0131n. \u00dcr\u00fcn: {secilen_ad}.\n\n"
+                            f"Olumsuz Yorumlar:\n" + ("\n- ".join(_neg_list) if _neg_list else "Yok") + "\n\n"
+                            f"Olumlu Yorumlar (\u00d6ne \u00c7\u0131kan G\u00fc\u00e7l\u00fc Y\u00f6nler):\n" + ("\n- ".join(_pos_list) if _pos_list else "Yok") + "\n\n"
+                            f"M\u00fc\u015fteri Sorular\u0131:\n" + ("\n- ".join(_q_list) if _q_list else "Yok") + "\n\n"
+                            "\u015eu 3 ba\u015fl\u0131kta somut, maddeli ve uygulanabilir \u00f6neriler ver:\n"
+                            "1. **Y\u00fcksek D\u00f6n\u00fc\u015f\u00fcml\u00fc 3 \u0130lan Ba\u015fl\u0131\u011f\u0131 Alternatifi** (arama hacmi y\u00fcksek anahtar kelimelerle)\n"
+                            "2. **\u00dcr\u00fcn A\u00e7\u0131klamas\u0131na Mutlaka Eklenmesi Gereken 5 Madde** (m\u00fc\u015fteri teredd\u00fctlerini ve sorular\u0131n\u0131 gideren)\n"
+                            "3. **\u015eikayetleri Azaltacak Operasyon & Paketleme Aksiyonlar\u0131**"
+                        )
+                        with st.spinner("AI ilan ve SEO stratejisi haz\u0131rlan\u0131yor..."):
+                            try:
+                                st.session_state[f"ai_seo_out_{secilen_id}"] = generate_ai_report(gemini_api_key, _seo_prompt)
+                            except Exception as _e:
+                                st.error(f"AI Hatas\u0131: {_e}")
+
+                if f"ai_seo_out_{secilen_id}" in st.session_state:
+                    with st.container(border=True):
+                        st.markdown(st.session_state[f"ai_seo_out_{secilen_id}"])
+
     # ==================== SEKME 4: RAKİP KARŞILAŞTIRMA & AI ====================
     with tab_comp:
         if len(products_df) < 2:
@@ -1514,3 +1662,65 @@ Lütfen Türkçe, maddeler halinde ve doğrudan aksiyon alınabilir şu 4 başl�
             st.session_state.pop("ai_rapor", None)
             st.success("Ürün ve ilişkili tüm veriler silindi.")
             st.rerun()
+
+        st.divider()
+        # === NOBETCI_ALARM_MERKEZI ===
+        from alerts import load_alert_config, save_alert_config, load_alert_history
+        st.subheader("\U0001f514 7/24 N\u00f6bet\u00e7i & Ak\u0131ll\u0131 Alarm Merkezi")
+        st.caption("Arka planda \u00e7al\u0131\u015fan n\u00f6bet\u00e7i botunun Telegram'a hangi durumlarda alarm g\u00f6nderece\u011fini buradan y\u00f6net.")
+
+        _acfg = load_alert_config()
+        with st.form("alarm_config_form"):
+            ac1, ac2, ac3 = st.columns(3)
+            with ac1:
+                _drop_pct = st.number_input("Fiyat D\u00fc\u015f\u00fc\u015f Alarm E\u015fi\u011fi (%)", min_value=1.0, max_value=80.0, value=float(_acfg["price_drop_pct"]), step=1.0)
+            with ac2:
+                _rise_pct = st.number_input("Fiyat Art\u0131\u015f Alarm E\u015fi\u011fi (%)", min_value=1.0, max_value=100.0, value=float(_acfg["price_rise_pct"]), step=1.0)
+            with ac3:
+                _crisis_n = st.number_input("Kriz Alarm\u0131 (Yeni 1-2\u2b50 Yorum)", min_value=1, max_value=20, value=int(_acfg["crisis_min_neg"]), step=1)
+
+            ck1, ck2, ck3, ck4 = st.columns(4)
+            with ck1:
+                _n_stock = st.checkbox("Stok T\u00fckendi / Girdi", value=bool(_acfg["notify_stock"]))
+            with ck2:
+                _n_price = st.checkbox("Y\u00fczdesel Fiyat Sava\u015f\u0131", value=bool(_acfg["notify_price"]))
+            with ck3:
+                _n_z = st.checkbox("Z-Skoru Anomalisi", value=bool(_acfg["notify_zscore"]))
+            with ck4:
+                _n_crisis = st.checkbox("Olumsuz Yorum Krizi", value=bool(_acfg["notify_crisis"]))
+
+            if st.form_submit_button("\U0001f4be Alarm Kurallar\u0131n\u0131 Kaydet", type="primary"):
+                save_alert_config({
+                    "price_drop_pct": _drop_pct,
+                    "price_rise_pct": _rise_pct,
+                    "crisis_min_neg": int(_crisis_n),
+                    "notify_stock": _n_stock,
+                    "notify_price": _n_price,
+                    "notify_zscore": _n_z,
+                    "notify_crisis": _n_crisis,
+                })
+                st.success("Alarm kurallar\u0131 kaydedildi! N\u00f6bet\u00e7i bir sonraki taramada bu e\u015fikleri kullanacak.")
+
+        tb1, tb2 = st.columns([1, 2])
+        with tb1:
+            if st.button("\U0001f4e8 Telegram Test Alarm\u0131 G\u00f6nder", use_container_width=True, key="btn_test_tg"):
+                ok_tg = send_telegram_message("\U0001f916 RakipIQ 7/24 N\u00f6bet\u00e7i testi ba\u015far\u0131l\u0131! Ak\u0131ll\u0131 alarm ba\u011flant\u0131n aktif.")
+                if ok_tg:
+                    st.success("Test mesaj\u0131 Telegram'a ula\u015ft\u0131!")
+                else:
+                    st.error("Telegram g\u00f6nderilemedi. .env dosyas\u0131ndaki token/chat_id ayarlar\u0131n\u0131 kontrol et.")
+
+        _ahist = load_alert_history()
+        with st.expander(f"\U0001f4cb Son Tetiklenen Alarmlar ({len(_ahist)} kay\u0131t)", expanded=bool(_ahist)):
+            if _ahist:
+                st.dataframe(pd.DataFrame(_ahist), width="stretch", hide_index=True)
+            else:
+                st.info("Hen\u00fcz tetiklenen alarm kayd\u0131 yok. N\u00f6bet\u00e7i \u00e7al\u0131\u015ft\u0131k\u00e7a kritik olaylar burada listelenir.")
+
+        with st.expander("\U0001f5a5\ufe0f Canl\u0131 N\u00f6bet\u00e7i G\u00fcnl\u00fc\u011f\u00fc (tarama.log)", expanded=False):
+            if os.path.exists("tarama.log"):
+                with open("tarama.log", "r", encoding="utf-8", errors="ignore") as _lf:
+                    _log_lines = _lf.readlines()[-35:]
+                st.code("".join(_log_lines) or "Log bo\u015f.", language="text")
+            else:
+                st.info("tarama.log hen\u00fcz olu\u015fturulmam\u0131\u015f.")

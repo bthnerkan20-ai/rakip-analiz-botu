@@ -20,3 +20,7 @@ env/
 .idea/
 .DS_Store
 *.bat
+tarama.log
+alert_config.json
+alarm_gecmisi.json
+*.pyc
