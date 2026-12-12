@@ -1,7 +1,15 @@
+import os
+import re
+import sqlite3
 import sys
 import zlib
 import pandas as pd
-import pyodbc
+
+try:
+    import pyodbc
+except ImportError:
+    pyodbc = None
+
 from analytics import analyze_price_anomaly
 from notifier import send_telegram_message
 from alerts import load_alert_config, log_alert
@@ -20,8 +28,153 @@ CONN_STR = (
     "TrustServerCertificate=yes;"
 )
 
+SQLITE_DB_PATH = "marjmetrik_cloud.db"
+_DB_BACKEND_CACHE: str | None = None
+_PYODBC_ERRORS = (pyodbc.Error, OSError) if pyodbc is not None else (OSError,)
+
+
+class _ClosingSQLiteConnection(sqlite3.Connection):
+    """Context manager exit commits/rolls back and closes the SQLite connection."""
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
+def is_sqlite_conn(conn) -> bool:
+    return isinstance(conn, sqlite3.Connection)
+
+
+def reset_db_backend_cache():
+    global _DB_BACKEND_CACHE
+    _DB_BACKEND_CACHE = None
+
+
+def get_active_db_backend() -> str | None:
+    return _DB_BACKEND_CACHE
+
+
+def _should_use_sqlite(force_sqlite: bool | None = None) -> bool:
+    if force_sqlite is not None:
+        return bool(force_sqlite)
+    env_val = os.getenv("USE_SQLITE", "").strip().lower()
+    if env_val in ("1", "true", "yes", "on"):
+        return True
+    if env_val in ("0", "false", "no", "off"):
+        return False
+    if "streamlit" in sys.modules:
+        try:
+            st_mod = sys.modules["streamlit"]
+            if "USE_SQLITE" in st_mod.secrets:
+                sec_val = st_mod.secrets["USE_SQLITE"]
+                if isinstance(sec_val, bool):
+                    return sec_val
+                s_val = str(sec_val).strip().lower()
+                if s_val in ("1", "true", "yes", "on"):
+                    return True
+                if s_val in ("0", "false", "no", "off"):
+                    return False
+        except Exception:
+            pass
+    return False
+
+
+def get_db_connection(db_path: str | None = None, force_sqlite: bool | None = None):
+    """Connects to local MS SQL Server with short timeout, falling back to SQLite."""
+    global _DB_BACKEND_CACHE
+    use_sqlite = _should_use_sqlite(force_sqlite)
+    if not use_sqlite and _DB_BACKEND_CACHE != "sqlite" and pyodbc is not None:
+        conn_str = os.getenv("MSSQL_CONN_STR") or CONN_STR
+        try:
+            conn = pyodbc.connect(conn_str, timeout=3)
+            _DB_BACKEND_CACHE = "mssql"
+            return conn
+        except _PYODBC_ERRORS:
+            _DB_BACKEND_CACHE = "sqlite"
+    elif force_sqlite is None:
+        _DB_BACKEND_CACHE = "sqlite"
+
+    target_path = db_path or os.getenv("SQLITE_DB_PATH") or SQLITE_DB_PATH
+    conn = sqlite3.connect(target_path, factory=_ClosingSQLiteConnection, check_same_thread=False)
+    conn.execute("PRAGMA foreign_keys = ON;")
+    return conn
+
+
+def adapt_sql_for_sqlite(sql: str) -> str:
+    """Translates common T-SQL idioms into SQLite-compatible SQL."""
+    adapted = sql
+    if not re.search(r"\bLIMIT\b", adapted, flags=re.IGNORECASE):
+        m = re.match(r"^\s*SELECT\s+TOP\s+(\d+)\s+(.+?)\s*;?\s*$", adapted, flags=re.IGNORECASE | re.DOTALL)
+        if m:
+            limit_n, body = m.group(1), m.group(2)
+            adapted = f"SELECT {body} LIMIT {limit_n}"
+    adapted = re.sub(r"\bGETDATE\s*\(\s*\)", "datetime('now', 'localtime')", adapted, flags=re.IGNORECASE)
+    adapted = re.sub(
+        r"\bCAST\s*\(\s*(.+?)\s+AS\s+NVARCHAR\s*\(\s*MAX\s*\)\s*\)",
+        r"CAST(\1 AS TEXT)",
+        adapted,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    adapted = re.sub(r"\bISNULL\s*\(", "IFNULL(", adapted, flags=re.IGNORECASE)
+    return adapted
+
 
 def ensure_tables(cur):
+    if isinstance(cur, sqlite3.Cursor):
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS Products (
+                product_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                platform TEXT NOT NULL,
+                product_name TEXT NOT NULL,
+                seller_name TEXT DEFAULT '',
+                product_url TEXT NOT NULL,
+                is_my_product INTEGER DEFAULT 0,
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
+            );
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS PriceHistory (
+                history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                price REAL NOT NULL,
+                in_stock INTEGER DEFAULT 1,
+                scraped_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                FOREIGN KEY (product_id) REFERENCES Products(product_id)
+            );
+        """)
+        cur.execute("PRAGMA table_info(PriceHistory)")
+        ph_cols = {row[1].lower() for row in cur.fetchall()}
+        if "in_stock" not in ph_cols:
+            cur.execute("ALTER TABLE PriceHistory ADD COLUMN in_stock INTEGER DEFAULT 1;")
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS Reviews (
+                review_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                external_review_id TEXT NULL,
+                rating INTEGER NOT NULL,
+                sentiment TEXT NULL,
+                complaint_category TEXT NULL,
+                review_text TEXT NOT NULL,
+                review_date TEXT NULL,
+                scraped_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                FOREIGN KEY (product_id) REFERENCES Products(product_id)
+            );
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS Questions (
+                question_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                external_question_id TEXT NULL,
+                question_text TEXT NOT NULL,
+                answer_text TEXT NULL,
+                scraped_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                FOREIGN KEY (product_id) REFERENCES Products(product_id)
+            );
+        """)
+        return
+
     cur.execute("""
         IF COL_LENGTH('dbo.PriceHistory', 'in_stock') IS NULL
             ALTER TABLE dbo.PriceHistory ADD in_stock BIT DEFAULT 1;
@@ -74,16 +227,24 @@ def _normalize_ext_id(raw_id, text: str, col_meta: dict):
 
 
 def run_tracker():
-    with pyodbc.connect(CONN_STR) as conn:
+    with get_db_connection() as conn:
+        sqlite_mode = is_sqlite_conn(conn)
         cur = conn.cursor()
         ensure_tables(cur)
         conn.commit()
 
-        cur.execute("""
-            SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH
-            FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'Reviews'
-        """)
-        rev_meta = {r[0].lower(): {"name": r[0], "data_type": r[1], "max_len": r[2]} for r in cur.fetchall()}
+        if sqlite_mode:
+            cur.execute("PRAGMA table_info(Reviews)")
+            rev_meta = {
+                r[1].lower(): {"name": r[1], "data_type": (r[2] or "TEXT"), "max_len": None}
+                for r in cur.fetchall()
+            }
+        else:
+            cur.execute("""
+                SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH
+                FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'Reviews'
+            """)
+            rev_meta = {r[0].lower(): {"name": r[0], "data_type": r[1], "max_len": r[2]} for r in cur.fetchall()}
         ext_col_meta = next((rev_meta[c] for c in ("external_review_id", "source_review_id", "platform_review_id", "trendyol_review_id") if c in rev_meta), None)
         text_max = rev_meta.get("review_text", {}).get("max_len")
         sent_max = rev_meta.get("sentiment", {}).get("max_len")
@@ -97,7 +258,13 @@ def run_tracker():
                 if data:
                     new_price = data["price"]
                     new_stock = 1 if data.get("in_stock", True) else 0
-                    cur.execute("SELECT TOP 1 price, in_stock FROM PriceHistory WHERE product_id = ? ORDER BY scraped_at DESC", (product_id,))
+                    if sqlite_mode:
+                        cur.execute(
+                            "SELECT price, in_stock FROM PriceHistory WHERE product_id = ? ORDER BY scraped_at DESC, rowid DESC LIMIT 1",
+                            (product_id,),
+                        )
+                    else:
+                        cur.execute("SELECT TOP 1 price, in_stock FROM PriceHistory WHERE product_id = ? ORDER BY scraped_at DESC", (product_id,))
                     prev_row = cur.fetchone()
                     cur.execute("INSERT INTO PriceHistory (product_id, price, in_stock) VALUES (?, ?, ?)", (product_id, new_price, new_stock))
                     conn.commit()
@@ -172,10 +339,16 @@ def run_tracker():
                         if ext_col_meta:
                             ext_col = ext_col_meta["name"]
                             ext_val = _normalize_ext_id(rev.get("id"), clean_text, ext_col_meta)
-                            cur.execute(
-                                f"SELECT 1 FROM Reviews WHERE {ext_col} = ? OR (product_id = ? AND CAST(review_text AS NVARCHAR(MAX)) = ?)",
-                                (ext_val, product_id, clean_text),
-                            )
+                            if sqlite_mode:
+                                cur.execute(
+                                    f"SELECT 1 FROM Reviews WHERE {ext_col} = ? OR (product_id = ? AND review_text = ?)",
+                                    (ext_val, product_id, clean_text),
+                                )
+                            else:
+                                cur.execute(
+                                    f"SELECT 1 FROM Reviews WHERE {ext_col} = ? OR (product_id = ? AND CAST(review_text AS NVARCHAR(MAX)) = ?)",
+                                    (ext_val, product_id, clean_text),
+                                )
                             if cur.fetchone():
                                 continue
                             cur.execute(
@@ -183,7 +356,10 @@ def run_tracker():
                                 (product_id, ext_val, rating, sentiment, category, clean_text),
                             )
                         else:
-                            cur.execute("SELECT 1 FROM Reviews WHERE product_id = ? AND CAST(review_text AS NVARCHAR(MAX)) = ?", (product_id, clean_text))
+                            if sqlite_mode:
+                                cur.execute("SELECT 1 FROM Reviews WHERE product_id = ? AND review_text = ?", (product_id, clean_text))
+                            else:
+                                cur.execute("SELECT 1 FROM Reviews WHERE product_id = ? AND CAST(review_text AS NVARCHAR(MAX)) = ?", (product_id, clean_text))
                             if cur.fetchone():
                                 continue
                             cur.execute(
@@ -202,7 +378,10 @@ def run_tracker():
                         q_text = str(q.get("question", "")).strip()
                         if not q_text:
                             continue
-                        cur.execute("SELECT 1 FROM Questions WHERE product_id = ? AND CAST(question_text AS NVARCHAR(MAX)) = ?", (product_id, q_text))
+                        if sqlite_mode:
+                            cur.execute("SELECT 1 FROM Questions WHERE product_id = ? AND question_text = ?", (product_id, q_text))
+                        else:
+                            cur.execute("SELECT 1 FROM Questions WHERE product_id = ? AND CAST(question_text AS NVARCHAR(MAX)) = ?", (product_id, q_text))
                         if cur.fetchone():
                             continue
                         cur.execute(

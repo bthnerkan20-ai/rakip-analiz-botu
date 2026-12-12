@@ -9,7 +9,10 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import pyodbc
+try:
+    import pyodbc
+except ImportError:
+    pyodbc = None
 import streamlit as st
 from dotenv import load_dotenv
 from fpdf import FPDF
@@ -26,7 +29,15 @@ from analytics import (
     wilson_lower_bound,
     estimate_monthly_sales,
 )
-from main import ensure_tables, run_tracker
+from main import (
+    CONN_STR,
+    SQLITE_DB_PATH,
+    adapt_sql_for_sqlite,
+    ensure_tables,
+    get_db_connection,
+    is_sqlite_conn,
+    run_tracker,
+)
 from scraper import detect_platform, fetch_product_meta
 from notifier import send_telegram_document, send_telegram_message
 
@@ -549,39 +560,40 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-CONN_STR = (
-    "DRIVER={ODBC Driver 17 for SQL Server};"
-    "SERVER=localhost;"
-    "DATABASE=RakipAnalizDb;"
-    "Trusted_Connection=yes;"
-    "TrustServerCertificate=yes;"
-)
-
-
 def init_db():
-    with pyodbc.connect(CONN_STR) as conn:
+    with get_db_connection() as conn:
         cur = conn.cursor()
         ensure_tables(cur)
         conn.commit()
 
 
 def query_df(sql: str, params=None) -> pd.DataFrame:
-    with pyodbc.connect(CONN_STR) as conn:
+    with get_db_connection() as conn:
         cur = conn.cursor()
-        cur.execute(sql, params or ())
-        columns = [col[0] for col in cur.description]
+        exec_sql = adapt_sql_for_sqlite(sql) if is_sqlite_conn(conn) else sql
+        cur.execute(exec_sql, params or ())
+        columns = [col[0] for col in cur.description] if cur.description else []
         rows = cur.fetchall()
     return pd.DataFrame.from_records(rows, columns=columns)
 
 
 def add_product(platform, name, seller, url, is_mine):
-    with pyodbc.connect(CONN_STR) as conn:
+    params = (str(platform)[:50], str(name)[:250], str(seller or "")[:250], str(url)[:500], 1 if is_mine else 0)
+    with get_db_connection() as conn:
         cur = conn.cursor()
+        if is_sqlite_conn(conn):
+            cur.execute("""
+                INSERT INTO Products (platform, product_name, seller_name, product_url, is_my_product)
+                VALUES (?, ?, ?, ?, ?)
+            """, params)
+            new_id = cur.lastrowid
+            conn.commit()
+            return int(new_id) if new_id is not None else None
         cur.execute("""
             INSERT INTO Products (platform, product_name, seller_name, product_url, is_my_product)
             OUTPUT INSERTED.product_id
             VALUES (?, ?, ?, ?, ?)
-        """, (str(platform)[:50], str(name)[:250], str(seller or "")[:250], str(url)[:500], 1 if is_mine else 0))
+        """, params)
         row = cur.fetchone()
         conn.commit()
         return int(row[0]) if row else None
@@ -590,7 +602,7 @@ def add_product(platform, name, seller, url, is_mine):
 def insert_price_snapshot(product_id: int, price: float, in_stock: bool = True):
     if price is None or float(price) <= 0:
         return
-    with pyodbc.connect(CONN_STR) as conn:
+    with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute(
             "INSERT INTO PriceHistory (product_id, price, in_stock) VALUES (?, ?, ?)",
@@ -600,7 +612,7 @@ def insert_price_snapshot(product_id: int, price: float, in_stock: bool = True):
 
 
 def update_product(product_id: int, platform: str, name: str, seller: str, url: str, is_mine: bool):
-    with pyodbc.connect(CONN_STR) as conn:
+    with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute("""
             UPDATE Products
@@ -611,7 +623,7 @@ def update_product(product_id: int, platform: str, name: str, seller: str, url: 
 
 
 def set_my_product(product_id):
-    with pyodbc.connect(CONN_STR) as conn:
+    with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute("UPDATE Products SET is_my_product = 0")
         if product_id is not None:
@@ -620,7 +632,7 @@ def set_my_product(product_id):
 
 
 def delete_product(product_id: int):
-    with pyodbc.connect(CONN_STR) as conn:
+    with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute("DELETE FROM Questions WHERE product_id = ?", (product_id,))
         cur.execute("DELETE FROM Reviews WHERE product_id = ?", (product_id,))
@@ -630,11 +642,20 @@ def delete_product(product_id: int):
 
 
 def get_latest_price(product_id: int) -> float | None:
-    df = query_df(
-        "SELECT TOP 1 price FROM PriceHistory WHERE product_id = ? ORDER BY scraped_at DESC",
-        (product_id,),
-    )
-    return float(df["price"].iloc[0]) if not df.empty else None
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        if is_sqlite_conn(conn):
+            cur.execute(
+                "SELECT price FROM PriceHistory WHERE product_id = ? ORDER BY scraped_at DESC, rowid DESC LIMIT 1",
+                (int(product_id),),
+            )
+        else:
+            cur.execute(
+                "SELECT TOP 1 price FROM PriceHistory WHERE product_id = ? ORDER BY scraped_at DESC",
+                (int(product_id),),
+            )
+        row = cur.fetchone()
+    return float(row[0]) if row else None
 
 
 def format_reviews_for_ai(df: pd.DataFrame, limit: int = 30) -> str:
