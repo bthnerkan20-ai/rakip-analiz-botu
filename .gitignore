@@ -9,20 +9,34 @@ env/
 # Gizli Anahtarlar & Ortam Değişkenleri
 .env
 .env.local
+.env.*.local
+.streamlit/secrets.toml
 
-# Üretilen Raporlar & Geçici Dosyalar
+# Üretilen Raporlar, Aktarım Dosyaları & Geçici Dosyalar
 *.pdf
 *.csv
+*.xlsx
 *.log
+*.har
+*.html
+*.htm
+tarama.log
 
-# IDE
+# Yerel Veritabanı & Uygulama Durum Dosyaları
+*.db
+*.sqlite
+*.sqlite3
+*.mdf
+*.ldf
+*.bak
+alert_config.json
+alarm_gecmisi.json
+collections.json
+pricing_rules.json
+
+# IDE & İşletim Sistemi
 .vscode/
 .idea/
 .DS_Store
+Thumbs.db
 *.bat
-tarama.log
-alert_config.json
-alarm_gecmisi.json
-*.pyc
-
-collections.json

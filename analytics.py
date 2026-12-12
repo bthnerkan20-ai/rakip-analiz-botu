@@ -384,3 +384,104 @@ def build_sentiment_trend(reviews_df: pd.DataFrame) -> pd.DataFrame:
     grp["sikayet_orani"] = (grp["olumsuz_sayisi"] / grp["toplam_yorum"] * 100.0).round(1)
     grp["ort_puan"] = grp["ort_puan"].round(2)
     return grp.sort_values("tarih")
+
+
+_TR_MONTHS = {
+    "ocak": 1, "subat": 2, "\u015fubat": 2, "mart": 3, "nisan": 4,
+    "mayis": 5, "may\u0131s": 5, "haziran": 6, "temmuz": 7,
+    "agustos": 8, "a\u011fustos": 8, "eylul": 9, "eyl\u00fcl": 9,
+    "ekim": 10, "kasim": 11, "kas\u0131m": 11, "aralik": 12, "aral\u0131k": 12,
+}
+
+
+def _parse_tr_date(val) -> pd.Timestamp:
+    if pd.isna(val):
+        return pd.NaT
+    s = str(val).strip()
+    if not s:
+        return pd.NaT
+    dt = pd.to_datetime(s, errors="coerce", dayfirst=True)
+    if pd.notna(dt):
+        return dt
+    low = tr_lower(s)
+    m = re.search(r"(\d{1,2})\s+([a-z\u00e7\u011f\u0131\u00f6\u015f\u00fc]+)\s+(\d{4})", low)
+    if m:
+        day, mon_str, yr = int(m.group(1)), m.group(2), int(m.group(3))
+        mon = _TR_MONTHS.get(mon_str)
+        if mon:
+            try:
+                return pd.Timestamp(year=yr, month=mon, day=day)
+            except Exception:
+                return pd.NaT
+    return pd.NaT
+
+
+def estimate_monthly_sales(p_revs: pd.DataFrame, price: float | None, review_rate: float = 0.035) -> dict:
+    """
+    Yorum hizi (review velocity) ve kategori yorum/satis donusum orani (varsayilan %3.5)
+    kullanarak guven aralikli (alt-ust bant) tahmini aylik satis ve ciro hesaplar.
+    """
+    n_rev = len(p_revs) if (p_revs is not None and not p_revs.empty) else 0
+    if n_rev == 0:
+        return {
+            "monthly_sales": None,
+            "sales_low": None,
+            "sales_high": None,
+            "monthly_revenue": None,
+            "rev_low": None,
+            "rev_high": None,
+            "band_str": "-",
+            "confidence": "Veri Yok",
+            "monthly_reviews": 0.0,
+        }
+
+    review_rate = max(0.01, min(0.15, float(review_rate)))
+    dates = pd.Series(dtype="datetime64[ns]")
+    if "review_date" in p_revs.columns:
+        parsed = p_revs["review_date"].apply(_parse_tr_date).dropna()
+        if len(parsed) >= 2:
+            dates = parsed
+    if dates.empty and "scraped_at" in p_revs.columns:
+        parsed_s = pd.to_datetime(p_revs["scraped_at"], errors="coerce").dropna()
+        if len(parsed_s) >= 2:
+            dates = parsed_s
+
+    now = pd.Timestamp.now()
+    if not dates.empty:
+        n_30 = int((dates >= (now - pd.Timedelta(days=30))).sum())
+        n_90 = int((dates >= (now - pd.Timedelta(days=90))).sum())
+        span_days = max(30.0, float((dates.max() - dates.min()).days))
+
+        if n_30 >= 3:
+            r_mo = float(n_30)
+            conf = "Y\u00fcksek" if n_30 >= 8 else "Orta"
+        elif n_90 >= 2:
+            r_mo = float(n_90) / 3.0
+            conf = "Orta"
+        else:
+            r_mo = float(len(dates)) / (span_days / 30.0)
+            conf = "Orta" if len(dates) >= 10 else "D\u00fc\u015f\u00fck"
+    else:
+        r_mo = max(0.5, n_rev / 6.0)
+        conf = "D\u00fc\u015f\u00fck"
+
+    est_sales = max(1, int(round(r_mo / review_rate)))
+    s_low = max(1, int(round(r_mo / (review_rate * 1.45))))
+    s_high = max(s_low + 1, int(round(r_mo / (review_rate * 0.65))))
+
+    has_price = (price is not None) and (not pd.isna(price)) and (float(price) > 0)
+    est_rev = round(est_sales * float(price), 0) if has_price else None
+    r_low = round(s_low * float(price), 0) if has_price else None
+    r_high = round(s_high * float(price), 0) if has_price else None
+
+    return {
+        "monthly_sales": est_sales,
+        "sales_low": s_low,
+        "sales_high": s_high,
+        "monthly_revenue": est_rev,
+        "rev_low": r_low,
+        "rev_high": r_high,
+        "band_str": f"{s_low:,} - {s_high:,}".replace(",", "."),
+        "confidence": conf,
+        "monthly_reviews": round(r_mo, 1),
+    }
