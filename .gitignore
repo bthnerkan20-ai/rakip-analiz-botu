@@ -19,6 +19,7 @@ env/
 *.log
 *.har
 *.html
+!chrome-extension/*.html
 *.htm
 tarama.log
 
