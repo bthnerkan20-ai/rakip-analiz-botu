@@ -1,13 +1,118 @@
 import json
+import logging
+import os
 import re
+import sys
+from urllib.parse import urlparse
 import requests
 from playwright.sync_api import sync_playwright
+
+logger = logging.getLogger("marjmetrik.scraper")
+
+SYSTEM_CHROMIUM_PATHS = ("/usr/bin/chromium", "/usr/bin/chromium-browser")
+CLOUD_WAF_403_HINT = (
+    "Bulut sunucu IP'si WAF tarafından kısıtlandı; tarayıcınızdan kaydettiğiniz "
+    ".html/.har dosyasını yükleyebilir veya yerelde çalıştırabilirsiniz"
+)
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8",
 }
+
+
+def find_system_chromium() -> str | None:
+    """Returns system Chromium executable path on Linux cloud environments if available."""
+    for path in SYSTEM_CHROMIUM_PATHS:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def get_configured_proxy() -> str | None:
+    """Reads optional PROXY_URL from environment or Streamlit secrets."""
+    env_val = os.getenv("PROXY_URL", "").strip()
+    if env_val:
+        return env_val
+    if "streamlit" in sys.modules:
+        try:
+            st_mod = sys.modules["streamlit"]
+            if "PROXY_URL" in st_mod.secrets:
+                sec_val = str(st_mod.secrets["PROXY_URL"] or "").strip()
+                if sec_val:
+                    return sec_val
+        except Exception:
+            pass
+    return None
+
+
+def get_requests_proxies() -> dict[str, str] | None:
+    proxy = get_configured_proxy()
+    if not proxy:
+        return None
+    return {"http": proxy, "https": proxy}
+
+
+def get_playwright_proxy() -> dict[str, str] | None:
+    proxy = get_configured_proxy()
+    if not proxy:
+        return None
+    parsed = urlparse(proxy)
+    if parsed.username or parsed.password:
+        scheme = parsed.scheme or "http"
+        host = parsed.hostname or ""
+        port_part = f":{parsed.port}" if parsed.port else ""
+        cfg: dict[str, str] = {"server": f"{scheme}://{host}{port_part}"}
+        if parsed.username:
+            cfg["username"] = parsed.username
+        if parsed.password:
+            cfg["password"] = parsed.password
+        return cfg
+    return {"server": proxy}
+
+
+def _can_use_desktop_chrome() -> bool:
+    if os.getenv("HEPSIBURADA_HEADLESS", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    if sys.platform == "win32":
+        return True
+    if sys.platform == "darwin":
+        return os.path.exists("/Applications/Google Chrome.app")
+    has_display = bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
+    return has_display and find_system_chromium() is None
+
+
+def launch_chromium(
+    playwright_obj,
+    *,
+    headless: bool = True,
+    extra_args: list[str] | None = None,
+    channel: str | None = None,
+    timeout: int | None = None,
+):
+    """Launches Playwright Chromium, preferring system Chromium with sandbox-safe flags when present."""
+    args = list(extra_args or [])
+    sys_chromium = find_system_chromium()
+    launch_kwargs: dict = {"headless": headless}
+
+    if sys_chromium and (headless or channel is None):
+        launch_kwargs["executable_path"] = sys_chromium
+        for flag in ("--no-sandbox", "--disable-dev-shm-usage"):
+            if flag not in args:
+                args.append(flag)
+    elif channel:
+        launch_kwargs["channel"] = channel
+
+    if args:
+        launch_kwargs["args"] = args
+    if timeout is not None:
+        launch_kwargs["timeout"] = timeout
+    proxy_cfg = get_playwright_proxy()
+    if proxy_cfg:
+        launch_kwargs["proxy"] = proxy_cfg
+
+    return playwright_obj.chromium.launch(**launch_kwargs)
 
 
 def _safe_json_unescape(text: str) -> str:
@@ -56,23 +161,33 @@ def detect_platform(url: str) -> str:
     return "Trendyol"
 
 
-def fetch_product_price(url: str) -> dict | None:
+def fetch_product_price(url: str, *, _status_out: dict | None = None) -> dict | None:
     """Trendyol, Hepsiburada, Amazon TR ve N11 urun sayfalarindan fiyat, stok ve satici bilgisini ceker."""
     u_low = url.lower()
     is_hb = "hepsiburada" in u_low
     is_amz = ("amazon." in u_low) or ("amzn." in u_low)
     is_n11 = "n11.com" in u_low
     platform = detect_platform(url)
-    use_headed = is_hb
+    use_headed = is_hb and _can_use_desktop_chrome()
 
     with sync_playwright() as p:
-        launch_kwargs = {
-            "headless": not use_headed,
-            "args": ["--disable-blink-features=AutomationControlled"] + (["--window-position=-2400,-2400"] if use_headed else []),
-        }
+        browser = None
         if use_headed:
-            launch_kwargs["channel"] = "chrome"
-        browser = p.chromium.launch(**launch_kwargs)
+            try:
+                browser = launch_chromium(
+                    p,
+                    headless=False,
+                    channel="chrome",
+                    extra_args=["--disable-blink-features=AutomationControlled", "--window-position=-2400,-2400"],
+                )
+            except Exception:
+                browser = None
+        if browser is None:
+            browser = launch_chromium(
+                p,
+                headless=True,
+                extra_args=["--disable-blink-features=AutomationControlled"],
+            )
         context = browser.new_context(
             user_agent=HEADERS["User-Agent"],
             locale="tr-TR",
@@ -81,7 +196,14 @@ def fetch_product_price(url: str) -> dict | None:
         page = context.new_page()
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=35000)
+            resp = page.goto(url, wait_until="domcontentloaded", timeout=35000)
+            if resp and resp.status == 403:
+                if _status_out is not None:
+                    _status_out["status_code"] = 403
+                if not get_configured_proxy():
+                    logger.warning("[Scraper] HTTP 403 (%s): %s", platform, CLOUD_WAF_403_HINT)
+                    if _status_out is not None:
+                        _status_out["warning"] = CLOUD_WAF_403_HINT
             page.wait_for_timeout(3000 if (is_hb or is_amz) else 2000)
 
             # 1) Oncelikli yontem: JSON-LD (Trendyol, Hepsiburada, N11)
@@ -198,7 +320,7 @@ def fetch_trendyol_reviews(url: str, max_reviews: int = 30) -> list[dict]:
             f"?merchantId={merchant_id}&storefrontId=1&culture=tr-TR&order=5&orderBy=Direction&channelId=1&page=0&size={max_reviews}"
         )
         try:
-            resp = requests.get(api_url, headers=HEADERS, timeout=10)
+            resp = requests.get(api_url, headers=HEADERS, proxies=get_requests_proxies(), timeout=10)
             if resp.status_code == 200:
                 data = resp.json()
                 content = data.get("result", {}).get("productReviews", {}).get("content", [])
@@ -221,7 +343,7 @@ def fetch_trendyol_reviews(url: str, max_reviews: int = 30) -> list[dict]:
     collected = []
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_chromium(p, headless=True)
         page = browser.new_page(user_agent=HEADERS["User-Agent"])
         try:
             page.goto(reviews_url, wait_until="domcontentloaded", timeout=30000)
@@ -284,7 +406,7 @@ def fetch_trendyol_questions(url: str, max_questions: int = 25) -> list[dict]:
         ]
         for api_url in endpoints:
             try:
-                resp = requests.get(api_url, headers=HEADERS, timeout=10)
+                resp = requests.get(api_url, headers=HEADERS, proxies=get_requests_proxies(), timeout=10)
                 if resp.status_code == 200:
                     data = resp.json()
                     content = data.get("result", {}).get("content", [])
@@ -312,7 +434,7 @@ def fetch_trendyol_questions(url: str, max_questions: int = 25) -> list[dict]:
 
     collected = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_chromium(p, headless=True)
         page = browser.new_page(user_agent=HEADERS["User-Agent"])
         try:
             page.goto(qa_url, wait_until="domcontentloaded", timeout=30000)
@@ -353,7 +475,7 @@ def fetch_hepsiburada_reviews(url: str, max_reviews: int = 30) -> list[dict]:
             f"?skuList={sku}&page=0&size={max_reviews}&includeSiblingVariantContents=true"
         )
         try:
-            resp = requests.get(api_url, headers=hb_headers, timeout=12)
+            resp = requests.get(api_url, headers=hb_headers, proxies=get_requests_proxies(), timeout=12)
             if resp.status_code == 200:
                 payload = resp.json()
                 rev_list = (
@@ -382,11 +504,23 @@ def fetch_hepsiburada_reviews(url: str, max_reviews: int = 30) -> list[dict]:
     collected = []
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            channel="chrome",
-            headless=False,
-            args=["--disable-blink-features=AutomationControlled", "--window-position=-2400,-2400"],
-        )
+        browser = None
+        if _can_use_desktop_chrome():
+            try:
+                browser = launch_chromium(
+                    p,
+                    headless=False,
+                    channel="chrome",
+                    extra_args=["--disable-blink-features=AutomationControlled", "--window-position=-2400,-2400"],
+                )
+            except Exception:
+                browser = None
+        if browser is None:
+            browser = launch_chromium(
+                p,
+                headless=True,
+                extra_args=["--disable-blink-features=AutomationControlled"],
+            )
         context = browser.new_context(user_agent=HEADERS["User-Agent"], locale="tr-TR", viewport={"width": 1366, "height": 768})
         page = context.new_page()
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
@@ -456,7 +590,7 @@ def fetch_hepsiburada_questions(url: str, max_questions: int = 25) -> list[dict]
 
     for api_url in endpoints:
         try:
-            resp = requests.get(api_url, headers=hb_headers, timeout=12)
+            resp = requests.get(api_url, headers=hb_headers, proxies=get_requests_proxies(), timeout=12)
             if resp.status_code != 200:
                 continue
             payload = resp.json()
@@ -498,7 +632,7 @@ def fetch_hepsiburada_questions(url: str, max_questions: int = 25) -> list[dict]
 def fetch_amazon_reviews(url: str, max_reviews: int = 20) -> list[dict]:
     reviews = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
+        browser = launch_chromium(p, headless=True, extra_args=["--disable-blink-features=AutomationControlled"])
         context = browser.new_context(user_agent=HEADERS["User-Agent"], locale="tr-TR", viewport={"width": 1366, "height": 768})
         page = context.new_page()
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
@@ -528,7 +662,7 @@ def fetch_amazon_reviews(url: str, max_reviews: int = 20) -> list[dict]:
 def fetch_n11_reviews(url: str, max_reviews: int = 20) -> list[dict]:
     reviews = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
+        browser = launch_chromium(p, headless=True, extra_args=["--disable-blink-features=AutomationControlled"])
         context = browser.new_context(user_agent=HEADERS["User-Agent"], locale="tr-TR", viewport={"width": 1366, "height": 768})
         page = context.new_page()
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
@@ -568,7 +702,8 @@ def fetch_n11_reviews(url: str, max_reviews: int = 20) -> list[dict]:
 def fetch_product_meta(url: str) -> dict:
     """Linkten platform, urun adi, satici ve fiyat bilgisini otomatik ceker (Auto-Fill)."""
     plat = detect_platform(url)
-    data = fetch_product_price(url)
+    status_info: dict = {}
+    data = fetch_product_price(url, _status_out=status_info)
     if data:
         return {
             "platform": data.get("platform") or plat,
@@ -577,7 +712,10 @@ def fetch_product_meta(url: str) -> dict:
             "price": data.get("price"),
             "in_stock": data.get("in_stock", True),
         }
-    return {"platform": plat, "name": "", "seller": "", "price": None, "in_stock": True}
+    res = {"platform": plat, "name": "", "seller": "", "price": None, "in_stock": True}
+    if status_info.get("warning"):
+        res["warning"] = status_info["warning"]
+    return res
 
 
 def fetch_reviews(url: str, platform: str = "", max_reviews: int = 30) -> list[dict]:

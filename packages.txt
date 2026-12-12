@@ -1,2 +1,4 @@
 unixodbc
 unixodbc-dev
+chromium
+chromium-driver

@@ -1095,6 +1095,8 @@ with st.sidebar:
                                 st.session_state["af_seller"] = _meta["seller"]
                             if _meta.get("price"):
                                 st.success(f"{_meta['platform']} | {_meta['price']:.2f} TL")
+                            elif _meta.get("warning"):
+                                st.warning(f"Platform: {_meta['platform']} — {_meta['warning']}")
                             else:
                                 st.info(f"Platform: {_meta['platform']}. \u0130smi tamamlayabilirsin.")
                         except Exception as _ae:
@@ -1714,7 +1716,8 @@ if _active_page == "Pazar Ke\u015ffi":
             if _all_blocked:
                 st.warning(
                     "Se\u00e7ili t\u00fcm platformlar eri\u015fime k\u0131s\u0131tl\u0131 (`blocked`). "
-                    "Yukar\u0131daki **Arama Sayfas\u0131n\u0131 Aktar** veya **CSV \u0130\u00e7e Aktar** sekmesinden verilerinizi g\u00fcvenle aktarabilirsiniz."
+                    "Bulut sunucu IP'si WAF taraf\u0131ndan k\u0131s\u0131tland\u0131; taray\u0131c\u0131n\u0131zdan kaydetti\u011finiz `.html`/`.har` dosyas\u0131n\u0131 "
+                    "yukar\u0131daki **Arama Sayfas\u0131n\u0131 Aktar** veya **CSV \u0130\u00e7e Aktar** sekmesinden y\u00fckleyebilir ya da yerelde \u00e7al\u0131\u015ft\u0131rabilirsiniz."
                 )
             elif _all_empty:
                 st.info(

@@ -17,7 +17,15 @@ from lxml import html as lhtml
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
-from scraper import HEADERS
+from scraper import (
+    CLOUD_WAF_403_HINT,
+    HEADERS,
+    find_system_chromium,
+    get_configured_proxy,
+    get_playwright_proxy,
+    get_requests_proxies,
+    launch_chromium,
+)
 from trendyol_integration import (
     RESULT_COLUMNS,
     TRENDYOL_CIRCUIT_BREAKER,
@@ -154,7 +162,13 @@ def _http_get_with_retry(
             raise last_exc or TimeoutError(f"{platform} istek zaman aşımına uğradı.")
         timeout_pair = (min(REQUEST_TIMEOUT[0], rem), min(REQUEST_TIMEOUT[1], rem))
         try:
-            resp = requests.get(url, headers=headers, timeout=timeout_pair, allow_redirects=True)
+            resp = requests.get(
+                url,
+                headers=headers,
+                proxies=get_requests_proxies(),
+                timeout=timeout_pair,
+                allow_redirects=True,
+            )
             restricted, provider = _is_access_challenge(resp)
             if restricted:
                 if circuit_breaker is not None and breaker_key:
@@ -777,22 +791,27 @@ def search_hepsiburada(
             try:
                 if _can_use_local_chrome():
                     try:
-                        browser = p.chromium.launch(
-                            channel="chrome",
-                            headless=False,
-                            timeout=min(PLAYWRIGHT_LAUNCH_TIMEOUT_MS, nav_ms),
-                            args=["--disable-blink-features=AutomationControlled", "--window-position=-2400,-2400"],
-                        )
+                        local_kwargs = {
+                            "channel": "chrome",
+                            "headless": False,
+                            "timeout": min(PLAYWRIGHT_LAUNCH_TIMEOUT_MS, nav_ms),
+                            "args": ["--disable-blink-features=AutomationControlled", "--window-position=-2400,-2400"],
+                        }
+                        proxy_cfg = get_playwright_proxy()
+                        if proxy_cfg:
+                            local_kwargs["proxy"] = proxy_cfg
+                        browser = p.chromium.launch(**local_kwargs)
                     except Exception as chrome_exc:
                         logger.info("[Hepsiburada] Yerel Chrome başlatılamadı (%s), headless Chromium deneniyor.", chrome_exc)
                         browser = None
 
                 if browser is None:
                     mode_tag = "headless-chromium"
-                    browser = p.chromium.launch(
+                    browser = launch_chromium(
+                        p,
                         headless=True,
                         timeout=min(PLAYWRIGHT_LAUNCH_TIMEOUT_MS, nav_ms),
-                        args=["--no-sandbox", "--disable-dev-shm-usage"],
+                        extra_args=["--no-sandbox", "--disable-dev-shm-usage"],
                     )
 
                 context = browser.new_context(
@@ -937,7 +956,13 @@ def search_amazon_tr(
     search_url = f"https://www.amazon.com.tr/s?k={q}{sort_map.get(sort_by, '')}"
 
     try:
-        requests.head("https://www.amazon.com.tr", headers=HEADERS, timeout=(4, 5), allow_redirects=True)
+        requests.head(
+            "https://www.amazon.com.tr",
+            headers=HEADERS,
+            proxies=get_requests_proxies(),
+            timeout=(4, 5),
+            allow_redirects=True,
+        )
     except requests.exceptions.ConnectionError as exc:
         raise _classify_request_exception(exc, "Amazon TR", search_url) from exc
     except requests.exceptions.Timeout as exc:
@@ -958,10 +983,11 @@ def search_amazon_tr(
 
     with sync_playwright() as p:
         try:
-            browser = p.chromium.launch(
+            browser = launch_chromium(
+                p,
                 headless=True,
                 timeout=min(PLAYWRIGHT_LAUNCH_TIMEOUT_MS, nav_ms),
-                args=["--disable-blink-features=AutomationControlled"],
+                extra_args=["--disable-blink-features=AutomationControlled"],
             )
             context = browser.new_context(
                 user_agent=HEADERS["User-Agent"],
@@ -1316,7 +1342,12 @@ def _classify_adapter_status(exc: Exception) -> str:
 
 
 def _format_adapter_error(exc: Exception) -> str:
-    if isinstance(exc, (AccessRestrictedError, EmptyResultsError, ParseError, NotConfiguredError, MarketplaceHttpError)):
+    if isinstance(exc, AccessRestrictedError):
+        base = str(exc).strip()
+        if exc.status_code == 403 and not get_configured_proxy() and CLOUD_WAF_403_HINT not in base:
+            return f"{base} {CLOUD_WAF_403_HINT}."
+        return base
+    if isinstance(exc, (EmptyResultsError, ParseError, NotConfiguredError, MarketplaceHttpError)):
         return str(exc)
     if isinstance(exc, TimeoutError):
         return f"Zaman aşımı: {str(exc)[:140]}"
