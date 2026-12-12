@@ -1634,6 +1634,7 @@ if _active_page == "Pazar Ke\u015ffi":
         RESULT_COLUMNS as _DISC_COLS,
         SORT_OPTIONS,
         SUPPORTED_PLATFORMS,
+        build_autosync_search_url,
         build_platform_comparison,
         compute_opportunity_score,
         extract_url_key as _disc_url_key,
@@ -1823,6 +1824,29 @@ if _active_page == "Pazar Ke\u015ffi":
             _all_empty = bool(_scodes) and all(c == "empty" for c in _scodes)
             with st.container(border=True):
                 st.markdown("  \n".join(_st_lines))
+
+            _autosync_plats = [
+                _s["platform"]
+                for _s in _disc_status
+                if (_s.get("status") or ("ok" if _s.get("ok") else "error")) in ("blocked", "parse_error")
+            ]
+            _sync_kw = (_disc_payload.get("keyword") or st.session_state.get("v4_disc_last_kw") or "").strip()
+            _sync_sort = SORT_OPTIONS.get(st.session_state.get("v4_disc_sort_input", "\u00d6nerilen"), "relevance")
+            if _autosync_plats and _sync_kw:
+                with st.container(border=True):
+                    st.markdown("**Eklenti ile Tek T\u0131kla Otomatik Tarama (`mm_autosync=1`)**")
+                    st.caption(
+                        "T\u0131klad\u0131\u011f\u0131n\u0131z pazaryeri yeni sekmede a\u00e7\u0131l\u0131r; MarjMetrik Chrome eklentisi sayfa y\u00fcklendikten 1.5 sn sonra \u00fcr\u00fcn kartlar\u0131n\u0131 otomatik kaz\u0131y\u0131p panele g\u00f6nderir ve sekmeyi kapat\u0131r."
+                    )
+                    _as_cols = st.columns(len(_autosync_plats))
+                    for _as_idx, _ap in enumerate(_autosync_plats):
+                        with _as_cols[_as_idx]:
+                            st.link_button(
+                                f"{_ap} \u2014 Eklentiyle \u00c7ek",
+                                url=build_autosync_search_url(_ap, _sync_kw, sort_by=_sync_sort),
+                                type="primary",
+                                width="stretch",
+                            )
 
         if _ty_blocked_banner:
             with st.container(border=True):

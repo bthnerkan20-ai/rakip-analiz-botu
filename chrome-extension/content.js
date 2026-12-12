@@ -576,7 +576,183 @@
     };
   }
 
+  function bytesToBase64Url(bytes) {
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  async function encodePayloadForTransfer(payloadObj) {
+    const jsonStr = JSON.stringify(payloadObj);
+    const rawBytes = new TextEncoder().encode(jsonStr);
+    if (typeof CompressionStream !== "undefined") {
+      try {
+        const cs = new CompressionStream("gzip");
+        const writer = cs.writable.getWriter();
+        writer.write(rawBytes);
+        writer.close();
+        const compressed = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+        return { fmt: "gz", encoded: bytesToBase64Url(compressed), jsonStr };
+      } catch (_) {
+        // Fallback to plain base64url
+      }
+    }
+    return { fmt: "b64", encoded: bytesToBase64Url(rawBytes), jsonStr };
+  }
+
+  function showAutoSyncToast(message, isError = false) {
+    try {
+      let el = document.getElementById("mm-autosync-toast");
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "mm-autosync-toast";
+        el.style.cssText = [
+          "position:fixed",
+          "top:16px",
+          "right:16px",
+          "z-index:2147483647",
+          "background:#0B1110",
+          "color:#F9FAFB",
+          "padding:10px 14px",
+          "border-radius:10px",
+          "font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif",
+          "font-size:13px",
+          "font-weight:600",
+          "box-shadow:0 10px 28px rgba(0,0,0,0.45)",
+          "max-width:340px",
+        ].join(";");
+        (document.body || document.documentElement).appendChild(el);
+      }
+      el.style.border = isError
+        ? "1px solid rgba(245, 158, 11, 0.7)"
+        : "1px solid rgba(16, 185, 129, 0.75)";
+      el.textContent = message;
+    } catch (_) {}
+  }
+
+  function getStoredAppUrl() {
+    const fallbackUrl = "https://marjmetrik.streamlit.app";
+    return new Promise((resolve) => {
+      try {
+        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.get(["appUrl"], (data) => {
+            const raw = data && data.appUrl ? String(data.appUrl).trim() : "";
+            resolve((raw || fallbackUrl).replace(/\/+$/, ""));
+          });
+          return;
+        }
+      } catch (_) {}
+      resolve(fallbackUrl);
+    });
+  }
+
+  function runAutoSyncIfRequested() {
+    const params = new URLSearchParams(location.search);
+    if (params.get("mm_autosync") !== "1") return;
+    if (!detectPlatform(location.hostname)) return;
+
+    showAutoSyncToast("MarjMetrik: Ürünler otomatik taranıyor...");
+
+    const executeScrapeAndSend = async () => {
+      let res = scrapeCurrentPage();
+      if (!res || !res.items || res.items.length === 0) {
+        await new Promise((r) => setTimeout(r, 1000));
+        res = scrapeCurrentPage();
+      }
+
+      if (!res || !res.ok || !res.items || res.items.length === 0) {
+        showAutoSyncToast(
+          "MarjMetrik: Sayfada ürün kartı bulunamadı veya doğrulama gerekiyor.",
+          true
+        );
+        return;
+      }
+
+      const cleanKeyword = (res.keyword || "")
+        .replace(/mm_autosync=1/gi, "")
+        .trim();
+
+      const compactPayload = {
+        version: EXT_VERSION,
+        platform: res.platform,
+        keyword: cleanKeyword,
+        scraped_at: res.scraped_at || new Date().toISOString(),
+        items: res.items.slice(0, 40).map((it) => ({
+          platform: it.platform,
+          rank: it.rank,
+          name: String(it.name || "").slice(0, 140),
+          brand: String(it.brand || "").slice(0, 40),
+          seller: String(it.seller || "").slice(0, 50),
+          price: it.price,
+          original_price: it.original_price,
+          rating: it.rating,
+          review_count: it.review_count,
+          url: it.url,
+          image_url: it.image_url || "",
+          is_sponsored: Boolean(it.is_sponsored),
+        })),
+      };
+
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(res));
+      } catch (_) {}
+
+      const baseUrl = await getStoredAppUrl();
+      const { fmt, encoded } = await encodePayloadForTransfer(compactPayload);
+      const targetUrl =
+        encoded.length <= 6000
+          ? `${baseUrl}/?ext_import=1&ext_v=${EXT_VERSION}&ext_fmt=${fmt}&ext_payload=${encoded}`
+          : `${baseUrl}/?ext_import=clipboard&ext_v=${EXT_VERSION}`;
+
+      showAutoSyncToast(
+        `MarjMetrik: ${compactPayload.items.length} ürün aktarıldı, panele dönülüyor...`
+      );
+
+      let handedOff = false;
+      try {
+        if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+          await new Promise((resolve) => {
+            chrome.runtime.sendMessage(
+              { action: "AUTOSYNC_COMPLETE", url: targetUrl },
+              (ack) => {
+                if (!chrome.runtime.lastError && ack && ack.ok) {
+                  handedOff = true;
+                }
+                resolve();
+              }
+            );
+          });
+        }
+      } catch (_) {}
+
+      if (!handedOff) {
+        const win = window.open(targetUrl, "_blank");
+        if (win) {
+          window.close();
+        } else {
+          window.location.href = targetUrl;
+        }
+      }
+    };
+
+    const scheduleAfterLoad = () => {
+      setTimeout(() => {
+        void executeScrapeAndSend();
+      }, 1500);
+    };
+
+    if (document.readyState === "complete") {
+      scheduleAfterLoad();
+    } else {
+      window.addEventListener("load", scheduleAfterLoad, { once: true });
+    }
+  }
+
   setupAppHandshake();
+  runAutoSyncIfRequested();
 
   if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

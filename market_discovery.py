@@ -938,6 +938,152 @@ def search_hepsiburada(
 
 
 # ==================== AMAZON TR ARAMA ====================
+AMAZON_CAPTCHA_MARKERS = (
+    "validatecaptcha",
+    "opfcaptcha",
+    "api-services-support@amazon.com",
+    "robot check",
+    "enter the characters",
+    "captcha",
+)
+
+_AMAZON_QUERY_STOPWORDS = {
+    "ve", "ile", "icin", "için", "veya", "bir", "bu", "da", "de",
+    "en", "ml", "gr", "kg", "lt", "adet",
+}
+
+
+def _is_amazon_captcha_html(html_text: str) -> bool:
+    low = (html_text or "").lower()
+    return any(marker in low for marker in AMAZON_CAPTCHA_MARKERS)
+
+
+def _simplify_amazon_query(keyword: str, max_words: int = 4) -> str | None:
+    raw_words = re.findall(r"[0-9A-Za-zÇĞİÖŞÜçğıöşü]+", str(keyword or ""))
+    if len(raw_words) < 5:
+        return None
+    meaningful = [w for w in raw_words if len(w) >= 2 and w.lower() not in _AMAZON_QUERY_STOPWORDS]
+    selected = meaningful[:max_words] if len(meaningful) >= 2 else raw_words[:max_words]
+    simplified = " ".join(selected).strip()
+    if not simplified or simplified.lower() == str(keyword or "").strip().lower():
+        return None
+    return simplified
+
+
+def build_autosync_search_url(platform: str, keyword: str, sort_by: str = "relevance") -> str:
+    """Eklenti otomatik tarama köprüsü (`mm_autosync=1`) için doğrudan pazaryeri arama URL'si üretir."""
+    q = quote_plus((keyword or "").strip())
+    p = (platform or "").strip()
+    if p == "Amazon TR":
+        sort_map = {
+            "relevance": "",
+            "bestseller": "&s=exact-aware-popularity-rank",
+            "price_asc": "&s=price-asc-rank",
+            "rating": "&s=review-rank",
+        }
+        return f"https://www.amazon.com.tr/s?k={q}{sort_map.get(sort_by, '')}&mm_autosync=1"
+    if p == "Trendyol":
+        sst_map = {
+            "relevance": "",
+            "bestseller": "&sst=BEST_SELLER",
+            "price_asc": "&sst=PRICE_BY_ASC",
+            "rating": "&sst=MOST_RATED",
+        }
+        return f"https://www.trendyol.com/sr?q={q}{sst_map.get(sort_by, '')}&mm_autosync=1"
+    if p == "Hepsiburada":
+        sort_map = {
+            "relevance": "",
+            "bestseller": "&siralama=coksatan",
+            "price_asc": "&siralama=artanfiyat",
+            "rating": "&siralama=yorumsayisi",
+        }
+        return f"https://www.hepsiburada.com/ara?q={q}{sort_map.get(sort_by, '')}&mm_autosync=1"
+    if p == "N11":
+        sort_map = {
+            "relevance": "",
+            "bestseller": "&srt=SALES_VOLUME",
+            "price_asc": "&srt=PRICE_LOW",
+            "rating": "&srt=REVIEWS",
+        }
+        return f"https://www.n11.com/arama?q={q}{sort_map.get(sort_by, '')}&mm_autosync=1"
+    return f"https://www.google.com/search?q={q}&mm_autosync=1"
+
+
+def _load_amazon_search_page(page, url: str, limit: int, deadline: float) -> tuple[list[dict], int | None, str]:
+    nav_ms = _remaining_ms(deadline, cap_ms=20000)
+    resp = page.goto(url, wait_until="domcontentloaded", timeout=nav_ms)
+    page_status = resp.status if resp else None
+    page.wait_for_timeout(min(2500, max(500, _remaining_ms(deadline, cap_ms=2500, floor_ms=500))))
+
+    if page_status in (403, 429):
+        raise AccessRestrictedError(f"Amazon TR erişim kısıtlaması (HTTP {page_status}).", status_code=page_status)
+
+    raw_items = []
+    cards = page.locator('[data-component-type="s-search-result"]')
+    count = cards.count()
+    for i in range(min(count, limit + 12)):
+        if time.monotonic() >= deadline:
+            break
+        card = cards.nth(i)
+        try:
+            asin = (card.get_attribute("data-asin") or "").strip()
+            title_el = card.locator("h2 span, h2 a span").first
+            name = title_el.inner_text().strip() if title_el.count() > 0 else ""
+
+            link_el = card.locator("h2 a, a.a-link-normal[href*='/dp/']").first
+            href = link_el.get_attribute("href") if link_el.count() > 0 else ""
+            if asin and len(asin) == 10:
+                full_url = f"https://www.amazon.com.tr/dp/{asin}"
+            elif href:
+                full_url = urljoin("https://www.amazon.com.tr", href)
+            else:
+                continue
+
+            price_el = card.locator(".a-price .a-offscreen").first
+            price = parse_tr_price(price_el.inner_text()) if price_el.count() > 0 else None
+
+            orig_el = card.locator(".a-price.a-text-price .a-offscreen").first
+            orig_price = parse_tr_price(orig_el.inner_text()) if orig_el.count() > 0 else None
+
+            rate_el = card.locator("span.a-icon-alt").first
+            rating = parse_rating_value(rate_el.inner_text()) if rate_el.count() > 0 else None
+
+            rc_el = card.locator("a[href*='#customerReviews'] span, span.s-underline-text").first
+            rev_cnt = parse_review_count(rc_el.inner_text()) if rc_el.count() > 0 else None
+
+            img_el = card.locator("img.s-image").first
+            img_url = (img_el.get_attribute("src") or "") if img_el.count() > 0 else ""
+
+            spon_el = card.locator(".puis-sponsored-label-text, span:has-text('Sponsorlu')").first
+            is_spon = spon_el.count() > 0
+
+            raw_items.append(
+                _make_item(
+                    platform="Amazon TR",
+                    rank=i + 1,
+                    name=name,
+                    url=full_url,
+                    price=price,
+                    original_price=orig_price,
+                    seller="Amazon.com.tr",
+                    rating=rating,
+                    review_count=rev_cnt,
+                    image_url=img_url,
+                    is_sponsored=is_spon,
+                )
+            )
+        except Exception:
+            continue
+
+    page_text_low = ""
+    if not raw_items:
+        try:
+            page_text_low = (page.title() + " " + page.content()[:30000]).lower()
+        except Exception:
+            page_text_low = ""
+    return raw_items, page_status, page_text_low
+
+
 def search_amazon_tr(
     keyword: str,
     limit: int = 15,
@@ -953,7 +1099,8 @@ def search_amazon_tr(
         "price_asc": "&s=price-asc-rank",
         "rating": "&s=review-rank",
     }
-    search_url = f"https://www.amazon.com.tr/s?k={q}{sort_map.get(sort_by, '')}"
+    sort_param = sort_map.get(sort_by, "")
+    search_url = f"https://www.amazon.com.tr/s?k={q}{sort_param}"
 
     try:
         requests.head(
@@ -980,6 +1127,7 @@ def search_amazon_tr(
     page = None
     page_status = None
     page_text_low = ""
+    used_simplified_kw = ""
 
     with sync_playwright() as p:
         try:
@@ -999,74 +1147,21 @@ def search_amazon_tr(
             page = context.new_page()
             page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
-            resp = page.goto(search_url, wait_until="domcontentloaded", timeout=nav_ms)
-            page_status = resp.status if resp else None
-            page.wait_for_timeout(min(2500, max(500, _remaining_ms(deadline, cap_ms=2500, floor_ms=500))))
-
-            if page_status in (403, 429):
-                raise AccessRestrictedError(f"Amazon TR erişim kısıtlaması (HTTP {page_status}).", status_code=page_status)
-
-            cards = page.locator('[data-component-type="s-search-result"]')
-            count = cards.count()
-            for i in range(min(count, limit + 12)):
-                if time.monotonic() >= deadline:
-                    break
-                card = cards.nth(i)
-                try:
-                    asin = (card.get_attribute("data-asin") or "").strip()
-                    title_el = card.locator("h2 span, h2 a span").first
-                    name = title_el.inner_text().strip() if title_el.count() > 0 else ""
-
-                    link_el = card.locator("h2 a, a.a-link-normal[href*='/dp/']").first
-                    href = link_el.get_attribute("href") if link_el.count() > 0 else ""
-                    if asin and len(asin) == 10:
-                        full_url = f"https://www.amazon.com.tr/dp/{asin}"
-                    elif href:
-                        full_url = urljoin("https://www.amazon.com.tr", href)
-                    else:
-                        continue
-
-                    price_el = card.locator(".a-price .a-offscreen").first
-                    price = parse_tr_price(price_el.inner_text()) if price_el.count() > 0 else None
-
-                    orig_el = card.locator(".a-price.a-text-price .a-offscreen").first
-                    orig_price = parse_tr_price(orig_el.inner_text()) if orig_el.count() > 0 else None
-
-                    rate_el = card.locator("span.a-icon-alt").first
-                    rating = parse_rating_value(rate_el.inner_text()) if rate_el.count() > 0 else None
-
-                    rc_el = card.locator("a[href*='#customerReviews'] span, span.s-underline-text").first
-                    rev_cnt = parse_review_count(rc_el.inner_text()) if rc_el.count() > 0 else None
-
-                    img_el = card.locator("img.s-image").first
-                    img_url = (img_el.get_attribute("src") or "") if img_el.count() > 0 else ""
-
-                    spon_el = card.locator(".puis-sponsored-label-text, span:has-text('Sponsorlu')").first
-                    is_spon = spon_el.count() > 0
-
-                    raw_items.append(
-                        _make_item(
-                            platform="Amazon TR",
-                            rank=i + 1,
-                            name=name,
-                            url=full_url,
-                            price=price,
-                            original_price=orig_price,
-                            seller="Amazon.com.tr",
-                            rating=rating,
-                            review_count=rev_cnt,
-                            image_url=img_url,
-                            is_sponsored=is_spon,
-                        )
-                    )
-                except Exception:
-                    continue
+            raw_items, page_status, page_text_low = _load_amazon_search_page(page, search_url, limit, deadline)
 
             if not raw_items:
-                try:
-                    page_text_low = (page.title() + " " + page.content()[:5000]).lower()
-                except Exception:
-                    page_text_low = ""
+                if _is_amazon_captcha_html(page_text_low):
+                    raise AccessRestrictedError(
+                        "Amazon TR bot/CAPTCHA koruması tespit edildi.",
+                        status_code=403,
+                        provider="Amazon CAPTCHA",
+                    )
+                simplified_kw = _simplify_amazon_query(keyword)
+                if simplified_kw and (deadline - time.monotonic()) > 3.5:
+                    fallback_url = f"https://www.amazon.com.tr/s?k={quote_plus(simplified_kw)}{sort_param}"
+                    raw_items, page_status, page_text_low = _load_amazon_search_page(page, fallback_url, limit, deadline)
+                    if raw_items:
+                        used_simplified_kw = simplified_kw
         except PlaywrightTimeoutError as exc:
             if not raw_items:
                 raise TimeoutError(f"Amazon TR sayfa yükleme zaman aşımı ({timeout_sec:.0f} sn).") from exc
@@ -1080,9 +1175,16 @@ def search_amazon_tr(
 
     clean, stats = _normalize_and_filter_items(raw_items, limit, "Amazon TR")
     if clean:
-        return {"status": "ok", "items": clean, "stats": stats, "message": _format_stats_message(stats)}
-    if any(k in page_text_low for k in ["captcha", "robot check", "enter the characters"]):
-        raise AccessRestrictedError("Amazon TR bot doğrulaması (CAPTCHA).", status_code=page_status or 503, provider="CAPTCHA")
+        msg = _format_stats_message(stats)
+        if used_simplified_kw:
+            msg = f"{msg} [sadeleştirilmiş sorgu: '{used_simplified_kw}']"
+        return {"status": "ok", "items": clean, "stats": stats, "message": msg}
+    if _is_amazon_captcha_html(page_text_low):
+        raise AccessRestrictedError(
+            "Amazon TR bot/CAPTCHA koruması tespit edildi.",
+            status_code=403,
+            provider="Amazon CAPTCHA",
+        )
     if any(k in page_text_low for k in ["sonuç yok", "sonuç bulunamadı", "no results for"]):
         raise EmptyResultsError("Amazon TR aramasında eşleşen ürün bulunamadı.")
     raise ParseError("Amazon TR sayfası yüklendi ancak ürün kartları ayrıştırılamadı.")

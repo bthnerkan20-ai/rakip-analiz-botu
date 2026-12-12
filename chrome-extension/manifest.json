@@ -23,6 +23,9 @@
     "default_popup": "popup.html",
     "default_title": "MarjMetrik Veri Köprüsü"
   },
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
       "matches": [
